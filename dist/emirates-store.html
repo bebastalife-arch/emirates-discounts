@@ -396,7 +396,7 @@ const ED = (() => {
     return t;
   }
   function traffic(t, from, to) {
-    const r = { views: 0, visits: 0, fresh: 0, cart: 0, checkout: 0, orders: 0, pages: {}, products: {}, src: {}, dev: {}, hours: {}, search: {}, ask: {}, camp: {}, days: {}, live: 0 }; if (!t || !t.days) return r;
+    const r = { views: 0, visits: 0, fresh: 0, cart: 0, checkout: 0, orders: 0, pages: {}, products: {}, src: {}, dev: {}, hours: {}, search: {}, ask: {}, camp: {}, days: {}, live: 0, rate: 0 }; if (!t || !t.days) return r;
     for (const [k, x] of Object.entries(t.days)) if (k >= from && k <= to) { r.days[k] = { a: x.visits, b: x.views }; for (const f in x) if (typeof x[f] === 'number') r[f] += x[f]; else for (const n in x[f]) r[f][n] = (r[f][n] || 0) + x[f][n]; }
     r.live = Object.values(t.live || {}).filter(v => now() - v < 3e5).length; r.rate = r.visits ? Math.round(r.orders / r.visits * 1000) / 10 : 0; return r;
   }
