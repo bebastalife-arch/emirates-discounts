@@ -1,6 +1,6 @@
 /* store assistant: answers from the shop's own data and the owner's saved answers. It never guesses: unknown questions go to the owner. */
 const BOT=(()=>{
-const norm=s=>String(s||'').toLowerCase().replace(/[\u064b-\u0652\u0640]/g,'').replace(/[أإآ]/g,'ا').replace(/ة/g,'ه').replace(/ى/g,'ي').replace(/[؟?!.,،:;()«»"']/g,' ').replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/\s+/g,' ').trim();
+const NM=new Map();const norm=s=>{let r=NM.get(s);if(r===undefined){if(NM.size>9000)NM.clear();NM.set(s,r=norm0(s))}return r};const norm0=s=>String(s||'').toLowerCase().replace(/[\u064b-\u0652\u0640]/g,'').replace(/[أإآ]/g,'ا').replace(/ة/g,'ه').replace(/ى/g,'ي').replace(/[؟?!.,،:;()«»"']/g,' ').replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/\s+/g,' ').trim();
 const words=s=>norm(s).split(' ').map(w=>w.replace(/^(وال|بال|لل|ال)(?=.{3})/,'')).filter(w=>w.length>1);
 const STOP=new Set(words('عندكم عندك في من على عن هل ما كم سعر بكم ابي ابغى اريد عايز بدي لو سمحت فيه متوفر موجود يوجد هذا هذه شو ايش price of the a an is do you have any for how much i want need in stock available please show me جهاز اجهزه منتج منتجات شي شيء حاجه something product products device item gift هديه'));
 const has=(t,...k)=>k.some(x=>(' '+t+' ').includes(norm(x)));
