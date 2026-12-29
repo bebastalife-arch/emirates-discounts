@@ -23,7 +23,7 @@ const ED = (() => {
   const need = (u, p) => { if (!can(u, p)) fail('FORBIDDEN'); };
   const FLOW = { new: ['confirmed', 'cancelled'], confirmed: ['preparing', 'cancelled'], preparing: ['ready', 'cancelled'], ready: ['shipped', 'cancelled'], shipped: ['completed', 'cancelled'], completed: ['cancelled'], cancelled: [], returned: [] };
 
-  const empty = () => ({ v: 1, counters: {}, settings: { name: 'Emirates Discounts', phone: '', currency: 'AED', tax: false, taxRate: 5, credit: false, lowStock: 3, storeOpen: true, delivery: 25, whatsapp: '971581404496', headline: '', headlineEn: '', payCod: true, bank: '', addr: '', trn: '', invTpl: 'label', invColor: '#2f7d12', invLogo: true, invBar: true, invNote: '', invTerms: '', domain: 'emiratesdiscounts.store', seoTitle: '', seoTitleEn: '', seoDesc: '', seoDescEn: '', keywords: '', keywordsEn: '', announce: '', announceEn: '', policy: '', policyEn: '', smartOffers: true, smartBest: true, smartNew: true, smartUnder: true, underPrice: 99, theme: 'mega', dark2: true, email: '', instagram: '', facebook: '', tiktok: '', about: '', aboutEn: '', footNote: '', footNoteEn: '',
+  const empty = () => ({ v: 1, counters: {}, settings: { name: 'Emirates Discounts', phone: '', currency: 'AED', tax: false, taxRate: 5, credit: false, lowStock: 3, storeOpen: true, live: false, delivery: 25, whatsapp: '971581404496', headline: '', headlineEn: '', payCod: true, bank: '', addr: '', trn: '', invTpl: 'label', invColor: '#2f7d12', invLogo: true, invBar: true, invNote: '', invTerms: '', domain: 'emiratesdiscounts.store', seoTitle: '', seoTitleEn: '', seoDesc: '', seoDescEn: '', keywords: '', keywordsEn: '', announce: '', announceEn: '', policy: '', policyEn: '', smartOffers: true, smartBest: true, smartNew: true, smartUnder: true, underPrice: 99, theme: 'mega', dark2: true, email: '', instagram: '', facebook: '', tiktok: '', about: '', aboutEn: '', footNote: '', footNoteEn: '',
       color: '#a8d80a', dark: '#141414', radius: 10, cols: 6, side: true, feeByEmirate: false, bot: true, botName: 'مساعد المتجر', botNameEn: 'Store assistant', botHi: '', botHiEn: '', watch: true },
     fees: {}, users: [], pages: [], qa: [], banners: [],
     sections: [], products: [], stock: {}, moves: [], suppliers: [], customers: [], purchases: [], orders: [], payments: [], returns: [], expenses: [], audit: [] });
@@ -220,6 +220,15 @@ const ED = (() => {
   const refunds = (d, o) => d.payments.filter(p => p.order === o.id && p.dir === 'out').reduce((a, p) => a + p.amount, 0);
   function run(db, user, op, p = {}) { if (!Object.hasOwn(ops, op)) fail('NOT_FOUND'); const d = structuredClone(db), out = ops[op](d, user, p); return { db: d, out }; }
 
+  // spreadsheet rows: all are saved together or none is
+  function importRows(db, user, rows) {
+    if (!Array.isArray(rows) || rows.length > 3000) fail('BAD_INPUT'); const d = structuredClone(db); let add = 0, upd = 0;
+    rows.forEach((o, n) => { try { let s = d.sections.find(x => x.name === o.section); if (o.section && !s) { const i = ops.saveSection(d, user, { name: o.section }); s = d.sections.find(x => x.id === i); }
+      const e = o.sku && d.products.find(p => p.sku === o.sku), val = (k, f) => k in o && o[k] !== '' ? o[k] : e ? e[f] : '';
+      ops.saveProduct(d, user, { ...(e || { show: false }), name: o.name, nameEn: val('name_en', 'nameEn'), sku: o.sku, section: s ? s.id : e ? e.section : '', brand: val('brand', 'brand'), model: val('model', 'model'), barcode: val('barcode', 'barcode'), buy: val('buy', 'buy'), ship: val('ship', 'ship'), sell: val('sell', 'sell'), discount: 'discount' in o ? o.discount : e ? e.discount : '', qty: e ? undefined : o.qty }); e ? upd++ : add++;
+    } catch (x) { fail('ROW:' + (n + 2) + ':' + x.message); } }); return { db: d, out: { add, upd } };
+  }
+
   const sold = d => { const t = {}; d.orders.filter(o => o.status === 'completed').forEach(o => o.items.forEach(i => t[i.pid] = (t[i.pid] || 0) + i.qty - i.ret)); return t; };
   // public view for visitors: no cost, no supplier, no exact stock, no sales figures
   function catalog(d) {
@@ -243,7 +252,7 @@ const ED = (() => {
     return t;
   }
   function traffic(t, from, to) {
-    const r = { views: 0, visits: 0, fresh: 0, cart: 0, checkout: 0, orders: 0, pages: {}, products: {}, src: {}, dev: {}, hours: {}, search: {}, ask: {}, camp: {}, days: {}, live: 0 }; if (!t || !t.days) return r;
+    const r = { views: 0, visits: 0, fresh: 0, cart: 0, checkout: 0, orders: 0, pages: {}, products: {}, src: {}, dev: {}, hours: {}, search: {}, ask: {}, camp: {}, days: {}, live: 0, rate: 0 }; if (!t || !t.days) return r;
     for (const [k, x] of Object.entries(t.days)) if (k >= from && k <= to) { r.days[k] = { a: x.visits, b: x.views }; for (const f in x) if (typeof x[f] === 'number') r[f] += x[f]; else for (const n in x[f]) r[f][n] = (r[f][n] || 0) + x[f][n]; }
     r.live = Object.values(t.live || {}).filter(v => now() - v < 3e5).length; r.rate = r.visits ? Math.round(r.orders / r.visits * 1000) / 10 : 0; return r;
   }
@@ -261,6 +270,6 @@ const ED = (() => {
       top: Object.values(top).filter(t => t.qty > 0).sort((a, b) => b.qty - a.qty), purchases: add(P, p => p.total), due: add(d.purchases, p => p.total - p.paid), owed: add(d.orders.filter(o => o.status === 'completed'), o => Math.max(0, o.total - o.paid)),
       status: d.orders.filter(o => inR(day(o.ts))).reduce((m, o) => (m[o.status] = (m[o.status] || 0) + 1, m), {}), stockValue: add(d.products, p => (d.stock[p.id]?.on || 0) * cost(p)), out: act.filter(p => avail(d, p.id) <= 0), low: act.filter(p => avail(d, p.id) > 0 && avail(d, p.id) <= p.low), idle: act.filter(p => (d.stock[p.id]?.on || 0) > 0 && !top[p.id]), noCost: act.filter(p => !cost(p)) };
   }
-  return { emirateOf, ALL, preset, fee, BLOCKS, setNow, hit, traffic, inSection, empty, run, can, FLOW, catalog, track, report, avail, price, cost, day, payState, r2, isLive };
+  return { emirateOf, ALL, preset, fee, BLOCKS, setNow, hit, traffic, inSection, empty, run, importRows, can, FLOW, catalog, track, report, avail, price, cost, day, payState, r2, isLive };
 })();
 if (typeof module !== 'undefined') module.exports = ED;

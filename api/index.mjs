@@ -1,0 +1,153 @@
+/* Emirates Discounts server. The business rules live in src/engine.js; this file adds the database, sign-in and visitor access. */
+import { createRequire } from 'node:module';
+import { createHash, randomBytes, pbkdf2, timingSafeEqual } from 'node:crypto';
+import { promisify } from 'node:util';
+import { gzipSync } from 'node:zlib';
+import { readFileSync } from 'node:fs';
+import pg from 'pg';
+const ED = createRequire(import.meta.url)('../src/engine.js');
+const kdf = promisify(pbkdf2), sha = s => createHash('sha256').update(s).digest('hex');
+const DBURL = process.env.DATABASE_URL, pool = new pg.Pool({ connectionString: DBURL, max: 4, idleTimeoutMillis: 10000, connectionTimeoutMillis: 10000 });
+pool.on('error', e => console.error('pool', e.message));
+
+const SCHEMA = `
+create table if not exists ed_data (k text primary key, v text not null);
+create table if not exists ed_sessions (t text primary key, uid text not null, exp timestamptz not null);
+create table if not exists ed_files (id text primary key, mime text not null, private boolean not null default false, body bytea not null, ts timestamptz not null default now());
+create table if not exists ed_rate (k text primary key, n int not null, until timestamptz not null);
+create table if not exists ed_backup (day text primary key, v bytea not null);
+insert into ed_data values ('_rev','0'),('traffic','null') on conflict do nothing;`;
+let ready; const init = () => ready ||= pool.query('begin; select pg_advisory_xact_lock(7714); ' + SCHEMA + ' commit;').catch(e => { ready = null; throw e; });
+
+class E extends Error { constructor(code, status = 400) { super(code); this.status = status; } }
+async function tx(fn) {
+  const c = await pool.connect();
+  try { await c.query('begin'); const r = await fn(c); await c.query('commit'); return r; }
+  catch (e) { await c.query('rollback').catch(() => {}); throw e; } finally { c.release(); }
+}
+/* the whole business state is stored one row per collection, and only changed collections are written */
+async function read(c, lock) {
+  let rev; if (lock) rev = +(await c.query("select v from ed_data where k='_rev' for update")).rows[0].v;
+  const raw = {}, d = ED.empty(); for (const r of (await c.query("select k,v from ed_data where k<>'traffic'")).rows) raw[r.k] = r.v;
+  rev ??= +raw._rev; delete raw._rev; for (const k in raw) d[k] = JSON.parse(raw[k]); d.settings = { ...ED.empty().settings, ...d.settings }; return { d, raw, rev };
+}
+async function write(c, s, d) {
+  const day = ED.day(Date.now());
+  if (Object.keys(s.raw).length && !(await c.query('select 1 from ed_backup where day=$1', [day])).rowCount) {
+    await c.query('insert into ed_backup values ($1,$2) on conflict do nothing', [day, gzipSync(JSON.stringify({ ...s.d, users: [] }))]);
+    await c.query('delete from ed_backup where day not in (select day from ed_backup order by day desc limit 14)');
+  }
+  const changed = []; for (const k in d) { const v = JSON.stringify(d[k]); if (v !== undefined && v !== s.raw[k]) { changed.push(k); await c.query('insert into ed_data values ($1,$2) on conflict (k) do update set v=excluded.v', [k, v]); } }
+  for (const k in s.raw) if (!(k in d)) await c.query('delete from ed_data where k=$1', [k]);
+  const rev = s.rev + 1; await c.query("update ed_data set v=$1 where k='_rev'", [String(rev)]); return { rev, changed };
+}
+async function limit(k, max, secs) {
+  const r = await pool.query(`insert into ed_rate values ($1,1,now()+$2*interval '1 second') on conflict (k) do update set n=case when ed_rate.until<now() then 1 else ed_rate.n+1 end, until=case when ed_rate.until<now() then excluded.until else ed_rate.until end returning n`, [k, secs]);
+  if (Math.random() < .01) pool.query('delete from ed_rate where until<now()').catch(() => {}); if (r.rows[0].n > max) throw new E('SLOW', 429);
+}
+
+/* ---------- accounts ---------- */
+const hashPw = async pw => { pw = String(pw ?? ''); if (pw.length < 8 || pw.length > 200) throw new E('PASS'); const salt = randomBytes(16).toString('base64'); return { salt, hash: (await kdf(pw, Buffer.from(salt, 'base64'), 210000, 32, 'sha256')).toString('base64') }; };
+const checkPw = async (pw, u) => { const a = await kdf(String(pw ?? '').slice(0, 200), Buffer.from(u ? u.salt : 'AAAAAAAAAAAAAAAAAAAAAA==', 'base64'), 210000, 32, 'sha256'), b = Buffer.from(u ? u.hash : '', 'base64'); return b.length === 32 && timingSafeEqual(a, b); };
+const COOKIE = '__Host-ed', token = req => (new RegExp('(?:^|; )' + COOKIE + '=([\\w-]{40,60})').exec(req.headers.cookie || '') || [])[1];
+const setCookie = (res, v, age) => res.setHeader('Set-Cookie', `${COOKIE}=${v}; Path=/; HttpOnly; Secure; SameSite=Strict${age === undefined ? '' : '; Max-Age=' + age}`);
+async function open(c, res, uid, keep) { const t = randomBytes(32).toString('base64url'); await c.query("insert into ed_sessions values ($1,$2,now()+$3*interval '1 hour')", [sha(t), uid, keep ? 720 : 12]); await c.query('delete from ed_sessions where exp<now()'); setCookie(res, t, keep ? 2592000 : undefined); }
+async function who(c, req, d) { const t = token(req), s = t && (await c.query('select uid from ed_sessions where t=$1 and exp>now()', [sha(t)])).rows[0], u = s && d.users.find(x => x.id === s.uid && x.active); if (!u) throw new E('LOGIN', 401); return u; }
+
+/* ---------- what each person may see ---------- */
+const bare = ({ hash, salt, ...u }) => u;
+function view(d, u, only) {
+  const can = p => ED.can(u, p), o = { ...d, users: u.role === 'owner' ? d.users.map(bare) : [] };
+  if (!can('cost')) { o.products = d.products.map(p => ({ ...p, buy: 0, ship: 0 })); o.orders = d.orders.map(x => ({ ...x, items: x.items.map(i => ({ ...i, cost: 0 })) })); o.returns = d.returns.map(x => ({ ...x, cost: 0 })); }
+  if (!can('purchase')) { o.purchases = []; } if (!can('purchase') && !can('parties')) o.suppliers = []; if (!can('parties') && !can('orders') && !can('sale')) o.customers = [];
+  if (!['orders', 'sale', 'reports', 'returns', 'parties'].some(can)) { o.orders = []; o.payments = []; o.returns = []; }
+  if (!can('expenses') && !can('reports')) o.expenses = []; if (!can('audit')) o.audit = []; if (!can('stock') && !can('purchase')) o.moves = [];
+  return only ? Object.fromEntries(only.filter(k => k in o).map(k => [k, o[k]])) : o;
+}
+const HIDE = ['bank', 'trn', 'credit', 'lowStock', 'invTpl', 'invColor', 'invLogo', 'invBar', 'invNote', 'invTerms', 'addr'];
+function shop(d) {
+  const C = ED.catalog(d), live = new Map(C.products.map(p => [p.id, p])), e = ED.empty();
+  return { ...e, settings: Object.fromEntries(Object.entries(d.settings).filter(([k]) => !HIDE.includes(k))), fees: d.fees, qa: d.qa, sections: d.sections.filter(s => s.show), banners: C.banners, pages: C.pages,
+    products: d.products.filter(p => live.has(p.id)).map(({ buy, ship, low, barcode, ...p }) => p), stock: Object.fromEntries(C.products.map(p => [p.id, { on: p.max, res: 0 }])),
+    orders: C.products.filter(p => p.best).map(p => ({ status: 'completed', items: [{ pid: p.id, qty: 13 - p.best, ret: 0 }] })) }; // order of best sellers only, no real sales
+}
+
+/* ---------- pictures: kept once in their own table, the data holds only their address ---------- */
+const MIME = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'video/mp4': 'mp4', 'video/webm': 'webm' };
+async function lift(c, x, priv) {
+  if (typeof x === 'string') { const m = /^data:([\w/+.-]+);base64,([A-Za-z0-9+/=]+)$/.exec(x); if (!m) { if (x.startsWith('data:')) throw new E('BAD_INPUT'); return x; } if (!MIME[m[1]]) throw new E('BAD_INPUT'); const b = Buffer.from(m[2], 'base64'), id = sha((priv ? 'p' : '') + m[2]).slice(0, 32) + '.' + MIME[m[1]]; await c.query('insert into ed_files (id,mime,private,body) values ($1,$2,$3,$4) on conflict do nothing', [id, m[1], priv, b]); return '/api/file/' + id; }
+  if (Array.isArray(x)) { const o = []; for (const y of x) o.push(await lift(c, y, priv)); return o; }
+  if (x && typeof x === 'object') { const o = {}; for (const k of Object.keys(x)) o[k] = await lift(c, x[k], priv); return o; }
+  return x;
+}
+
+/* ---------- requests ---------- */
+async function body(req) {
+  if (req.body !== undefined) return typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
+  let s = '', n = 0; for await (const c of req) { n += c.length; if (n > 4.4e6) throw new E('BIG', 413); s += c.toString('latin1'); } try { return JSON.parse(Buffer.from(s, 'latin1').toString('utf8') || '{}'); } catch { throw new E('BAD_INPUT'); }
+}
+const host = req => String(req.headers['x-forwarded-host'] || req.headers.host || '').toLowerCase();
+const isAdmin = h => h.startsWith('admin.') || h.endsWith('.vercel.app') || /^(localhost|127\.0\.0\.1)(:|$)/.test(h);
+function send(req, res, o, status = 200) { let b = Buffer.from(JSON.stringify(o)); res.statusCode = status; res.setHeader('Content-Type', 'application/json; charset=utf-8'); if (!res.getHeader('Cache-Control')) res.setHeader('Cache-Control', 'no-store'); if (b.length > 2000 && /gzip/.test(req.headers['accept-encoding'] || '')) { b = gzipSync(b); res.setHeader('Content-Encoding', 'gzip'); res.setHeader('Vary', 'Accept-Encoding'); } res.end(b); }
+const readTraffic = async c => JSON.parse((await c.query("select v from ed_data where k='traffic'")).rows[0].v);
+const seen = new Map();
+
+const PUBLIC = {
+  async 'GET shop'(req, res) { const { d, rev } = await read(pool); if (!d.settings.live) return send(req, res, { soon: true }); res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=20, stale-while-revalidate=60'); send(req, res, { rev, db: shop(d) }); },
+  async 'POST order'(req, res, ip) {
+    const p = await body(req); await limit('order:' + ip, 25, 3600);
+    const out = await tx(async c => { const s = await read(c, true); if (!s.d.settings.live) throw new E('CLOSED'); if (!p.key) throw new E('BAD_INPUT'); const r = ED.run(s.d, null, 'storeOrder', { key: p.key, items: p.items, customer: p.customer, phone: p.phone, emirate: p.emirate, area: p.area }); await write(c, s, r.db); return r.out; }); send(req, res, { out });
+  },
+  async 'POST track'(req, res, ip) { const p = await body(req); await limit('track:' + ip, 30, 900); const { d } = await read(pool); send(req, res, { out: ED.track(d, p.no, p.phone) }); },
+  async 'POST hit'(req, res, ip) {
+    const e = await body(req), t = Date.now(), x = seen.get(ip); if (seen.size > 5000) seen.clear(); if (x && t - x.t < 6e5) { if (++x.n > 400) return send(req, res, {}); } else seen.set(ip, { t, n: 1 });
+    await tx(async c => { const cur = JSON.parse((await c.query("select v from ed_data where k='traffic' for update")).rows[0].v), n = ED.hit(cur, { ...e, sid: String(e.sid || '').slice(0, 40), pid: e.pid && String(e.pid).slice(0, 40) }), days = Object.keys(n.days).sort(); while (days.length > 400) delete n.days[days.shift()]; await c.query("update ed_data set v=$1 where k='traffic'", [JSON.stringify(n)]); }); send(req, res, {});
+  },
+  async 'GET sitemap'(req, res) { const { d } = await read(pool), C = ED.catalog(d), day = ED.day(Date.now()), dom = d.settings.domain; res.setHeader('Content-Type', 'application/xml'); res.end('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' + (d.settings.live ? ['', ...C.sections.map(s => 'c/' + s.id), ...C.products.map(p => 'p/' + encodeURIComponent(p.sku)), ...C.pages.filter(p => p.id !== 'home').map(p => 'g/' + p.id)] : []).map(u => `<url><loc>https://${dom}/${u}</loc><lastmod>${day}</lastmod></url>`).join('\n') + '\n</urlset>\n'); },
+  async 'GET robots'(req, res) { const { d } = await read(pool); res.setHeader('Content-Type', 'text/plain'); res.end(isAdmin(host(req)) || !d.settings.live ? 'User-agent: *\nDisallow: /\n' : `User-agent: *\nAllow: /\nDisallow: /api/\n\nSitemap: https://${d.settings.domain}/sitemap.xml\n`); },
+  // region only, so the server can be placed next to the database
+  async 'GET health'(req, res) { const t = Date.now(); await pool.query('select 1'); send(req, res, { ok: true, db: Date.now() - t, dbRegion: (/\.([a-z]{2}-[a-z]+-\d)\./.exec(DBURL || '') || [])[1] || null, fn: process.env.VERCEL_REGION || null }); }
+};
+const full = async (c, req, s, u) => ({ rev: s.rev, me: bare(u), db: view(s.d, u), traffic: ED.can(u, 'reports') || ED.can(u, 'store') ? await readTraffic(c) : null });
+const ADMIN = {
+  async 'GET state'(req, res) {
+    const s = await read(pool); if (!s.d.users.length) return send(req, res, { setup: true }); const u = await who(pool, req, s.d), r = new URL(req.url, 'http://x').searchParams.get('rev');
+    if (r !== null && +r === s.rev) return send(req, res, { rev: s.rev, me: bare(u), traffic: ED.can(u, 'reports') || ED.can(u, 'store') ? await readTraffic(pool) : null }); send(req, res, await full(pool, req, s, u));
+  },
+  async 'POST setup'(req, res, ip) {
+    await limit('setup:' + ip, 8, 3600); const p = await body(req), code = process.env.SETUP_CODE || ''; if (code.length < 12 || !timingSafeEqual(Buffer.from(sha(String(p.code || '').trim().toUpperCase())), Buffer.from(sha(code)))) throw new E('CODE', 403);
+    const pw = await hashPw(p.pw), seed = JSON.parse(readFileSync(new URL('../server/seed.json', import.meta.url), 'utf8'));
+    await tx(async c => { const s = await read(c, true); if (s.d.users.length) throw new E('FORBIDDEN', 403); const r = ED.run(await lift(c, seed, false), null, 'setup', { name: p.name, email: p.email, ...pw }); await write(c, s, r.db); await open(c, res, r.db.users[0].id, false); }); send(req, res, { ok: true });
+  },
+  async 'POST login'(req, res, ip) {
+    const p = await body(req), email = String(p.email || '').trim().toLowerCase().slice(0, 120), k = sha(email).slice(0, 20); await limit('login:' + ip + ':' + k, 6, 600); await limit('login:' + ip, 40, 600);
+    const { d } = await read(pool), u = d.users.find(x => x.email === email && x.active); if (!await checkPw(p.pw, u)) throw new E('WRONG', 401);
+    await pool.query('delete from ed_rate where k=$1', ['login:' + ip + ':' + k]); await open(pool, res, u.id, !!p.keep); send(req, res, { ok: true });
+  },
+  async 'POST logout'(req, res) { const t = token(req); if (t) await pool.query('delete from ed_sessions where t=$1', [sha(t)]); setCookie(res, '', 0); send(req, res, { ok: true }); },
+  async 'POST op'(req, res) {
+    const { op, p: p0 = {}, rev } = await body(req); if (op === 'setup' || typeof op !== 'string') throw new E('FORBIDDEN', 403); let { hash, salt, pw, ...p } = p0;
+    const r = await tx(async c => {
+      const s = await read(c, true), u = await who(c, req, s.d);
+      if (op === 'myPassword') { if (!await checkPw(p.old, u)) throw new E('OLDPASS'); p = await hashPw(pw); } else if (op === 'saveUser' && pw) Object.assign(p, await hashPw(pw)); else p = await lift(c, p, op === 'saveExpense');
+      const x = op === 'importRows' ? ED.importRows(s.d, u, p.rows) : ED.run(s.d, op === 'storeOrder' ? (ED.can(u, 'orders') || (() => { throw new E('FORBIDDEN', 403); })(), null) : u, op, p), w = await write(c, s, x.db);
+      if (op === 'myPassword' || (op === 'saveUser' && pw) || op === 'deleteUser') await c.query('delete from ed_sessions where uid=$1 and t<>$2', [op === 'myPassword' ? u.id : p.id || '', sha(token(req))]);
+      const me = x.db.users.find(y => y.id === u.id), same = rev === s.rev; return { out: x.out ?? null, rev: w.rev, me: bare(me), db: view(x.db, me, same ? w.changed : null), part: same };
+    }); send(req, res, r);
+  }
+};
+async function file(req, res, id) {
+  const f = /^[0-9a-f]{32}\.\w{3,4}$/.test(id) && (await pool.query('select mime,private,body from ed_files where id=$1', [id])).rows[0]; if (!f) throw new E('NOT_FOUND', 404);
+  if (f.private) { if (!isAdmin(host(req))) throw new E('NOT_FOUND', 404); const { d } = await read(pool), u = await who(pool, req, d); if (!ED.can(u, 'expenses')) throw new E('FORBIDDEN', 403); }
+  res.setHeader('Content-Type', f.mime); res.setHeader('Content-Security-Policy', "default-src 'none'"); res.setHeader('Cache-Control', f.private ? 'private, max-age=3600' : 'public, max-age=31536000, s-maxage=31536000, immutable'); res.end(f.body);
+}
+export default async function handler(req, res) {
+  try {
+    const u = new URL(req.url, 'http://x'), path = (u.searchParams.get('__p') ?? u.pathname.replace(/^\/api\/?/, '')).replace(/^\/|\/$/g, ''), ip = sha(String(req.headers['x-real-ip'] || req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '').split(',')[0]).slice(0, 24), h = host(req);
+    if (req.method === 'POST') { const o = req.headers.origin; if (o && new URL(o).host !== h) throw new E('FORBIDDEN', 403); if (!/^application\/json/.test(req.headers['content-type'] || '')) throw new E('BAD_INPUT', 415); }
+    await init(); if (path.startsWith('file/') && req.method === 'GET') return await file(req, res, path.slice(5));
+    const k = req.method + ' ' + path, fn = Object.hasOwn(PUBLIC, k) ? PUBLIC[k] : isAdmin(h) && Object.hasOwn(ADMIN, k) ? ADMIN[k] : null; if (!fn) throw new E('NOT_FOUND', 404); await fn(req, res, ip);
+  } catch (e) {
+    const known = e instanceof E || /^[A-Z_]{3,20}$|^ROW:/.test(e.message); if (!known) console.error('api', e.stack || e.message); if (res.headersSent) return res.end(); send(req, res, { error: known ? e.message : 'SERVER' }, e.status || (known ? 400 : 500));
+  }
+}

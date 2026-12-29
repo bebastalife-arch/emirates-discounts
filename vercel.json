@@ -1,0 +1,23 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "buildCommand": "node build-live.mjs",
+  "outputDirectory": "public",
+  "functions": { "api/index.mjs": { "maxDuration": 30, "includeFiles": "{src/engine.js,server/seed.json}" } },
+  "rewrites": [
+    { "source": "/api/:p*", "destination": "/api/index?__p=:p*" },
+    { "source": "/sitemap.xml", "destination": "/api/index?__p=sitemap" },
+    { "source": "/robots.txt", "destination": "/api/index?__p=robots" },
+    { "source": "/((?!img/|thumb/|media/|fonts/|api/).*)", "has": [{ "type": "host", "value": "admin.emiratesdiscounts.store" }], "destination": "/panel.html" },
+    { "source": "/((?!img/|thumb/|media/|fonts/|api/).*)", "destination": "/shop.html" }
+  ],
+  "headers": [
+    { "source": "/(.*)", "headers": [
+      { "key": "X-Content-Type-Options", "value": "nosniff" },
+      { "key": "X-Frame-Options", "value": "DENY" },
+      { "key": "Referrer-Policy", "value": "strict-origin-when-cross-origin" }
+    ] },
+    { "source": "/(img|thumb|media)/(.*)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=86400" }] },
+    { "source": "/fonts/(.*)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }] }
+  ]
+}
