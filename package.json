@@ -1,0 +1,7 @@
+{
+  "name": "emirates-discounts",
+  "private": true,
+  "scripts": { "build": "node build-live.mjs", "test": "node tests/test.js && node tests/api.mjs" },
+  "dependencies": { "pg": "8.13.1" },
+  "devDependencies": { "sharp": "0.33.5" }
+}
