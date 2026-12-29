@@ -1,7 +1,15 @@
 {
   "name": "emirates-discounts",
   "private": true,
-  "scripts": { "build": "node build-live.mjs", "test": "node tests/test.js && node tests/api.mjs" },
-  "dependencies": { "pg": "8.13.1" },
-  "devDependencies": { "sharp": "0.33.5" }
+  "scripts": {
+    "build": "node build-live.mjs",
+    "test": "node tests/test.js && node tests/api.mjs"
+  },
+  "dependencies": {
+    "@vercel/functions": "^4.0.8",
+    "pg": "8.13.1"
+  },
+  "devDependencies": {
+    "sharp": "0.33.5"
+  }
 }
