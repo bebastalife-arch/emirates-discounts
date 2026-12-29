@@ -188,7 +188,7 @@ async function delUser(id){const u=DB.users.find(x=>x.id===id);if(await form('ح
 /* ---------- built-in store viewer: the shop runs inside this file, on the same data ---------- */
 const pubDB=()=>({...DB,users:[],audit:[],expenses:[],purchases:[],suppliers:[],moves:[],payments:[],products:DB.products.map(p=>({...p,buy:0,ship:0}))});
 const tell=(f,x)=>f?.contentWindow?.postMessage(x,'*');
-function mount(f,r,quiet){f.srcdoc=STORE_HTML.replace('<head>',()=>'<head><script>window.__PV='+JSON.stringify({quiet,route:r,db:pubDB()}).replace(/</g,'\\u003c')+'<\/script>')}
+function mount(f,r,quiet){f.srcdoc=STORE_HTML.replace('/*TH*/{}',()=>JSON.stringify(TH)).replace('<head>',()=>'<head><script>window.__PV='+JSON.stringify({quiet,route:r,db:pubDB()}).replace(/</g,'\\u003c')+'<\/script>')}
 const sync=()=>['pvf','svf'].forEach(i=>$(i)&&tell($(i),{ed:'db',db:pubDB()}));
 const onAct=()=>sync();
 function openStore(r='home'){$('sv').innerHTML=`<div class="svb"><b>المتجر كما يراه الزبون</b><div class="row"><button class="btn s g" onclick="$('svf').className=''">كمبيوتر</button><button class="btn s g" onclick="$('svf').className='mob'">جوال</button>${location.protocol==='file:'?`<a class="btn s g" target="ed_store" href="${STORE_URL}">نافذة مستقلة</a>`:''}<button class="btn s" onclick="closeStore()">رجوع للوحة</button></div></div><iframe id="svf" title="المتجر"></iframe>`;$('sv').className='on';mount($('svf'),r,false)}

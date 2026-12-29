@@ -101,3 +101,5 @@ body{background:#fff}a{text-decoration:none}.an{background:var(--lime);text-alig
 .wd{background:radial-gradient(circle at 22% 62%,transparent 0 172px,#a8d80a 174px 190px,transparent 192px),#141414}
 [data-dark="1"] .ctl{border-color:#444}[data-dark="1"] .bgc .im{border-color:#444}
 .mpn{background:#141414;color:#fff;border-bottom:3px solid #a8d80a}.mpl{border-inline-end-color:#3a3a3a}.mpl button svg{color:#a8d80a}.mpl button:hover,.mpl .on{background:#a8d80a;color:#141414}.mpl .on svg,.mpl button:hover svg{color:#141414!important}.mpc b,.mega .mpc .more,.mpc a:hover{color:#c4ea3c}
+
+.more{text-align:center;padding:22px 0 6px}
