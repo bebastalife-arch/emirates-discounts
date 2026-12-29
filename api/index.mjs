@@ -4,7 +4,9 @@ import { createHash, randomBytes, pbkdf2, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { gzipSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
+import { waitUntil } from '@vercel/functions';
 import pg from 'pg';
+import { SEND, deliver, phone, feed, card } from '../server/ads.mjs';
 const ED = createRequire(import.meta.url)('../src/engine.js');
 const kdf = promisify(pbkdf2), sha = s => createHash('sha256').update(s).digest('hex');
 const DBURL = process.env.DATABASE_URL, pool = new pg.Pool({ connectionString: DBURL, max: 4, idleTimeoutMillis: 10000, connectionTimeoutMillis: 10000 });
@@ -16,6 +18,8 @@ create table if not exists ed_sessions (t text primary key, uid text not null, e
 create table if not exists ed_files (id text primary key, mime text not null, private boolean not null default false, body bytea not null, ts timestamptz not null default now());
 create table if not exists ed_rate (k text primary key, n int not null, until timestamptz not null);
 create table if not exists ed_backup (day text primary key, v bytea not null);
+create table if not exists ed_secrets (k text primary key, v text not null);
+create table if not exists ed_adlog (id bigserial primary key, ts timestamptz not null default now(), k text not null, ev text not null, ok boolean not null, msg text not null default '');
 insert into ed_data values ('_rev','0'),('traffic','null') on conflict do nothing;`;
 let ready; const init = () => ready ||= pool.query('begin; select pg_advisory_xact_lock(7714); ' + SCHEMA + ' commit;').catch(e => { ready = null; throw e; });
 
@@ -67,7 +71,7 @@ function view(d, u, only) {
 const HIDE = ['bank', 'trn', 'credit', 'lowStock', 'invTpl', 'invColor', 'invLogo', 'invBar', 'invNote', 'invTerms', 'addr'];
 function shop(d) {
   const C = ED.catalog(d), live = new Map(C.products.map(p => [p.id, p])), e = ED.empty();
-  return { ...e, settings: Object.fromEntries(Object.entries(d.settings).filter(([k]) => !HIDE.includes(k))), fees: d.fees, qa: d.qa, sections: d.sections.filter(s => s.show), banners: C.banners, pages: C.pages,
+  return { ...e, settings: Object.fromEntries(Object.entries(d.settings).filter(([k]) => !HIDE.includes(k))), px: (({ pinAcc, vMeta, vGoogle, vPin, ...x }) => x)(d.px || {}), fees: d.fees, qa: d.qa, sections: d.sections.filter(s => s.show), banners: C.banners, pages: C.pages,
     products: d.products.filter(p => live.has(p.id)).map(({ buy, ship, low, barcode, ...p }) => p), stock: Object.fromEntries(C.products.map(p => [p.id, { on: p.max, res: 0 }])),
     orders: C.products.filter(p => p.best).map(p => ({ status: 'completed', items: [{ pid: p.id, qty: 13 - p.best, ret: 0 }] })) }; // order of best sellers only, no real sales
 }
@@ -96,7 +100,8 @@ const PUBLIC = {
   async 'GET shop'(req, res) { const { d, rev } = await read(pool); if (!d.settings.live) return send(req, res, { soon: true }); res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=20, stale-while-revalidate=60'); send(req, res, { rev, db: shop(d) }); },
   async 'POST order'(req, res, ip) {
     const p = await body(req); await limit('order:' + ip, 25, 3600);
-    const out = await tx(async c => { const s = await read(c, true); if (!s.d.settings.live) throw new E('CLOSED'); if (!p.key) throw new E('BAD_INPUT'); const r = ED.run(s.d, null, 'storeOrder', { key: p.key, items: p.items, customer: p.customer, phone: p.phone, emirate: p.emirate, area: p.area }); await write(c, s, r.db); return r.out; }); send(req, res, { out });
+    let ad; const out = await tx(async c => { const s = await read(c, true); if (!s.d.settings.live) throw new E('CLOSED'); if (!p.key) throw new E('BAD_INPUT'); const r = ED.run(s.d, null, 'storeOrder', { key: p.key, items: p.items, customer: p.customer, phone: p.phone, emirate: p.emirate, area: p.area }); await write(c, s, r.db); const o = r.db.orders.find(o => o.no === r.out.no); if (!s.d.orders.some(x => x.no === o.no)) ad = { px: r.db.px || {}, e: event(req, p.c, { id: o.no, value: ED.r2(o.itemsTotal - o.discount), phone: phone(o.phone), items: o.items.map(i => ({ sku: i.sku, name: i.name, qty: i.qty, price: i.price })) }, r.db.settings.domain) }; return r.out; });
+    if (ad) waitUntil(deliver(pool, ad.px, ad.e).catch(e => console.error('ads', e.message))); send(req, res, { out });
   },
   async 'POST track'(req, res, ip) { const p = await body(req); await limit('track:' + ip, 30, 900); const { d } = await read(pool); send(req, res, { out: ED.track(d, p.no, p.phone) }); },
   async 'POST hit'(req, res, ip) {
@@ -104,12 +109,20 @@ const PUBLIC = {
     await tx(async c => { const cur = JSON.parse((await c.query("select v from ed_data where k='traffic' for update")).rows[0].v), n = ED.hit(cur, { ...e, sid: String(e.sid || '').slice(0, 40), pid: e.pid && String(e.pid).slice(0, 40) }), days = Object.keys(n.days).sort(); while (days.length > 400) delete n.days[days.shift()]; await c.query("update ed_data set v=$1 where k='traffic'", [JSON.stringify(n)]); }); send(req, res, {});
   },
   async 'GET sitemap'(req, res) { const { d } = await read(pool), C = ED.catalog(d), day = ED.day(Date.now()), dom = d.settings.domain; res.setHeader('Content-Type', 'application/xml'); res.end('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' + (d.settings.live ? ['', ...C.sections.map(s => 'c/' + s.id), ...C.products.map(p => 'p/' + encodeURIComponent(p.sku)), ...C.pages.filter(p => p.id !== 'home').map(p => 'g/' + p.id)] : []).map(u => `<url><loc>https://${dom}/${u}</loc><lastmod>${day}</lastmod></url>`).join('\n') + '\n</urlset>\n'); },
-  async 'GET robots'(req, res) { const { d } = await read(pool); res.setHeader('Content-Type', 'text/plain'); res.end(isAdmin(host(req)) || !d.settings.live ? 'User-agent: *\nDisallow: /\n' : `User-agent: *\nAllow: /\nDisallow: /api/\n\nSitemap: https://${d.settings.domain}/sitemap.xml\n`); },
+  async 'GET feed'(req, res) { const { d } = await read(pool); if (!d.settings.live) throw new E('NOT_FOUND', 404); res.setHeader('Content-Type', 'application/xml; charset=utf-8'); res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=600'); const b = gzipSync(feed(d, ED.catalog(d), new URL(req.url, 'http://x').searchParams.get('lang') === 'en')); if (/gzip/.test(req.headers['accept-encoding'] || '')) { res.setHeader('Content-Encoding', 'gzip'); res.setHeader('Vary', 'Accept-Encoding'); return res.end(b); } res.end(feed(d, ED.catalog(d), new URL(req.url, 'http://x').searchParams.get('lang') === 'en')); },
+  async 'GET card'(req, res) { const { d } = await read(pool); res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.setHeader('Cache-Control', 'no-store'); res.end(card(d, d.settings.live ? ED.catalog(d) : { products: [], sections: [] }, new URL(req.url, 'http://x').searchParams.get('path') || '')); },
+  async 'GET robots'(req, res) { const { d } = await read(pool); res.setHeader('Content-Type', 'text/plain'); res.end(isAdmin(host(req)) || !d.settings.live ? 'User-agent: *\nDisallow: /\n' : `User-agent: *\nAllow: /\nAllow: /api/file/\nDisallow: /api/\n\nSitemap: https://${d.settings.domain}/sitemap.xml\n`); },
   // region only, so the server can be placed next to the database
   async 'GET health'(req, res) { const t = Date.now(); await pool.query('select 1'); send(req, res, { ok: true, db: Date.now() - t, dbRegion: (/\.([a-z]{2}-[a-z]+-\d)\./.exec(DBURL || '') || [])[1] || null, fn: process.env.VERCEL_REGION || null }); }
 };
 const full = async (c, req, s, u) => ({ rev: s.rev, me: bare(u), db: view(s.d, u), traffic: ED.can(u, 'reports') || ED.can(u, 'store') ? await readTraffic(c) : null });
+const event = (req, c0, x, dom) => { const c = {}; for (const k of ['fbp', 'fbc', 'ttp', 'ttclid', 'scid', 'sccid']) { const v = c0 && String(c0[k] || ''); if (v && /^[\w.%:+=/-]{4,500}$/.test(v)) c[k] = v; } const u = String(c0?.url || ''); return { time: Math.floor(Date.now() / 1000), ip: String(req.headers['x-real-ip'] || req.headers['x-forwarded-for'] || '').split(',')[0].trim(), ua: String(req.headers['user-agent'] || '').slice(0, 500), url: u.startsWith('https://' + dom + '/') ? u.slice(0, 400) : 'https://' + dom + '/', c, ...x }; };
+const adState = async () => ({ tokens: Object.fromEntries((await pool.query('select k,right(v,4) t from ed_secrets')).rows.map(r => [r.k, r.t])), log: (await pool.query('select distinct on (k) k,ts,ev,ok,msg from ed_adlog order by k,id desc')).rows });
+const boss = async req => { const { d } = await read(pool), u = await who(pool, req, d); if (!ED.can(u, 'settings')) throw new E('FORBIDDEN', 403); return d; };
 const ADMIN = {
+  async 'GET ads'(req, res) { await boss(req); send(req, res, await adState()); },
+  async 'POST ads'(req, res) { const p = await body(req); await boss(req); if (!Object.hasOwn(SEND, p.k)) throw new E('BAD_INPUT'); const t = String(p.token || '').trim(); if (!t) await pool.query('delete from ed_secrets where k=$1', [p.k]); else { if (!/^[\x21-\x7e]{20,1000}$/.test(t)) throw new E('TOKEN'); await pool.query('insert into ed_secrets values ($1,$2) on conflict (k) do update set v=excluded.v', [p.k, t]); } send(req, res, await adState()); },
+  async 'POST adstest'(req, res, ip) { const p = await body(req), d = await boss(req); await limit('adstest:' + ip, 20, 600); if (!Object.hasOwn(SEND, p.k)) throw new E('BAD_INPUT'); const i = ED.catalog(d).products[0], r = await deliver(pool, d.px || {}, event(req, null, { test: true, code: String(p.code || '').trim().slice(0, 40), id: 'test.' + Date.now(), value: i?.price || 1, items: i ? [{ sku: i.sku, name: i.name, qty: 1, price: i.price }] : [] }, d.settings.domain), p.k); send(req, res, { ...await adState(), result: r[p.k] || { ok: false, msg: 'not set up' } }); },
   async 'GET state'(req, res) {
     const s = await read(pool); if (!s.d.users.length) return send(req, res, { setup: true }); const u = await who(pool, req, s.d), r = new URL(req.url, 'http://x').searchParams.get('rev');
     if (r !== null && +r === s.rev) return send(req, res, { rev: s.rev, me: bare(u), traffic: ED.can(u, 'reports') || ED.can(u, 'store') ? await readTraffic(pool) : null }); send(req, res, await full(pool, req, s, u));
