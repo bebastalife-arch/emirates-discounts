@@ -68,3 +68,11 @@ const dt=(ts,t)=>{const d=new Date(ts),p=x=>String(x).padStart(2,'0');return p(d
 const tag=(a)=>`<span class="tag ${a[1]}">${a[0]}</span>`,opt=(o,v)=>Object.entries(o).map(([k,l])=>`<option value="${h(k)}" ${k===String(v??'')?'selected':''}>${h(l)}</option>`).join('');
 const pic=p=>p.images&&p.images[0]?`<img src="${h(p.images[0])}" alt="${h(STORE&&lang==='en'&&p.nameEn||p.name)}">`:'';
 const LINKS=()=>{const o={all:'كل المنتجات',offers:'الخصومات',best:'الأكثر مبيعاً',new:'وصل حديثاً',under:'أقل من '+DB.settings.underPrice};DB.sections.filter(s=>!s.parent).forEach(s=>{o[s.id]=s.name;DB.sections.filter(x=>x.parent===s.id).forEach(x=>o[x.id]=s.name+' ← '+x.name)});return o};
+
+/* ---------- installing as an app ---------- */
+let BIP=null;const isApp=()=>matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
+if(typeof LIVE!=='undefined'&&LIVE&&typeof addEventListener==='function')addEventListener('beforeinstallprompt',e=>{e.preventDefault();BIP=e});
+async function installApp(L=a=>a){if(isApp())return toast(L('التطبيق مثبت ومفتوح الآن','The app is installed and open now'));if(BIP){const e=BIP;BIP=null;e.prompt();if((await e.userChoice).outcome==='accepted')toast(L('ثُبت التطبيق','The app is installed'));return}
+ const u=navigator.userAgent,ios=/iPhone|iPad/.test(u)||/Macintosh/.test(u)&&navigator.maxTouchPoints>1,mac=!ios&&/Macintosh/.test(u),d=document.createElement('dialog');d.className='ins';
+ const W=[...(ios?[[L('آيفون وآيباد','iPhone and iPad'),L('اضغط زر المشاركة في Safari، ثم «إضافة إلى الشاشة الرئيسية».','Tap Share in Safari, then Add to Home Screen.')]]:[['Chrome',L('اضغط أيقونة التثبيت في شريط العنوان، أو افتح قائمة ⋮ واختر التثبيت (Install).','Click the install icon in the address bar, or open the ⋮ menu and choose Install.')]]),...(mac?[['Safari',L('من macOS 14 فما فوق: قائمة File ثم Add to Dock.','macOS 14 or later: File menu, then Add to Dock.')]]:[])];
+ d.innerHTML=`<form method="dialog"><h2>${L('تثبيت التطبيق','Install the app')}</h2>${W.map(x=>`<p><b>${x[0]}</b><br>${x[1]}</p>`).join('')}<button class="btn g">${L('إغلاق','Close')}</button></form>`;d.onclose=()=>d.remove();document.body.append(d);d.showModal()}
