@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 const sha = s => createHash('sha256').update(s).digest('hex');
 export const phone = v => { let n = String(v || '').replace(/\D/g, '').replace(/^00/, ''); if (/^0\d{8,9}$/.test(n)) n = '971' + n.slice(1); else if (/^5\d{8}$/.test(n)) n = '971' + n; return n; };
-async function post(url, body, headers = {}) {
+export async function post(url, body, headers = {}) {
   try {
     const r = await fetch(url, { method: 'POST', signal: AbortSignal.timeout(8000), headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) }), t = await r.text(); let j = {}; try { j = JSON.parse(t); } catch {}
     const bad = !r.ok || j.error || (typeof j.code === 'number' && j.code !== 0) || String(j.status || '').toUpperCase() === 'INVALID', m = j.error?.error_user_msg || j.error?.message || j.message || j.reason || '';
