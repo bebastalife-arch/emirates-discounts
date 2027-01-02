@@ -35,3 +35,6 @@ if (process.env.SKIP_IMAGES) console.log('pictures skipped'); else {
   const one = async (n, out) => { for (let t = 0; t < 3; t++) try { const r = await fetch(BASE + n, { signal: AbortSignal.timeout(30000) }); if (!r.ok) throw new Error('HTTP ' + r.status); await sharp(Buffer.from(await r.arrayBuffer())).rotate().flatten({ background: '#ffffff' }).resize(900, 900, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: 84, mozjpeg: true }).toFile(out); good++; return; } catch (e) { if (t === 2) bad.push(out + ' ' + e.message); } };
   const rows = R('assets/images.txt').trim().split('\n'); for (let i = 0; i < rows.length; i++) await Promise.all(rows[i].split(' ').map((n, j) => one(n, `public/img/ED-C${String(i + 1).padStart(2, '0')}-${j + 1}.jpg`))); console.log('pictures', good, 'failed', bad.length, bad.join(' | '));
 }
+
+/* a page whose script cannot be read must never be published */
+for (const f of fs.readdirSync('public').filter(f => f.endsWith('.html'))) for (const m of R('public/' + f).matchAll(/<script>([\s\S]*?)<\/script>/g)) new vm.Script(m[1], { filename: f });

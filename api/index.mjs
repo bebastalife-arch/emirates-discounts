@@ -76,6 +76,7 @@ function shop(d) {
   const C = ED.catalog(d), live = new Map(C.products.map(p => [p.id, p])), e = ED.empty();
   return { ...e, settings: Object.fromEntries(Object.entries(d.settings).filter(([k]) => !HIDE.includes(k))), px: (({ pinAcc, vMeta, vGoogle, vPin, ...x }) => x)(d.px || {}), fees: d.fees, qa: d.qa, sections: d.sections.filter(s => s.show), banners: C.banners, pages: C.pages,
     products: d.products.filter(p => live.has(p.id)).map(({ buy, ship, low, barcode, ...p }) => p), stock: Object.fromEntries(C.products.map(p => [p.id, { on: p.max, res: 0 }])),
+    reviews: (d.reviews || []).filter(r => r.show && live.has(r.pid)).map(r => ({ pid: r.pid, name: r.name, stars: r.stars, text: r.text, ts: r.ts, reply: r.reply })),
     orders: C.products.filter(p => p.best).map(p => ({ status: 'completed', items: [{ pid: p.id, qty: 13 - p.best, ret: 0 }] })) }; // order of best sellers only, no real sales
 }
 
@@ -108,6 +109,16 @@ const PUBLIC = {
     if (ad) waitUntil(deliver(pool, ad.px, ad.e).catch(e => console.error('ads', e.message))); send(req, res, { out });
   },
   async 'POST track'(req, res, ip) { const p = await body(req); await limit('track:' + ip, 30, 900); const { d } = await read(pool); send(req, res, { out: ED.track(d, p.no, p.phone) }); },
+  async 'POST askreturn'(req, res, ip) {
+    const p = await body(req); await limit('ask:' + ip, 15, 3600); const tok = /^[0-9a-f]{32}$/.test(p.tok) ? p.tok : '';
+    let fresh; const out = await tx(async c => { const s = await read(c, true), r = ED.run(s.d, null, 'askReturn', { tok, no: p.no, phone: p.phone, reason: p.reason, note: p.note, items: p.items }); await write(c, s, r.db); fresh = [r.db, r.db.orders.find((o, n) => o.ask?.status === 'open' && s.d.orders[n]?.ask?.status !== 'open')]; return r.out; });
+    after(() => TG.tell(pool, ...fresh, 'ask')); send(req, res, { out });
+  },
+  async 'POST review'(req, res, ip) {
+    const p = await body(req); await limit('rate:' + ip, 30, 3600); const tok = /^[0-9a-f]{32}$/.test(p.tok) ? p.tok : '';
+    let fresh; const out = await tx(async c => { const s = await read(c, true), r = ED.run(s.d, null, 'review', { tok, no: p.no, phone: p.phone, n: p.n, stars: p.stars, text: p.text }); await write(c, s, r.db); fresh = [r.db, r.db.orders.find(o => o.id === r.db.reviews.at(-1).order)]; return r.out; });
+    after(() => TG.tell(pool, ...fresh, 'rate')); send(req, res, { out });
+  },
   async 'POST hit'(req, res, ip) {
     const e = await body(req), t = Date.now(), x = seen.get(ip); if (seen.size > 5000) seen.clear(); if (x && t - x.t < 6e5) { if (++x.n > 400) return send(req, res, {}); } else seen.set(ip, { t, n: 1 });
     await tx(async c => { const cur = JSON.parse((await c.query("select v from ed_data where k='traffic' for update")).rows[0].v), n = ED.hit(cur, { ...e, sid: String(e.sid || '').slice(0, 40), pid: e.pid && String(e.pid).slice(0, 40) }), days = Object.keys(n.days).sort(); while (days.length > 400) delete n.days[days.shift()]; await c.query("update ed_data set v=$1 where k='traffic'", [JSON.stringify(n)]); }); send(req, res, {});
@@ -119,7 +130,7 @@ const PUBLIC = {
   async 'GET invoice'(req, res, ip) {
     await limit('inv:' + ip, 120, 600); const t = new URL(req.url, 'http://x').searchParams.get('t') || ''; if (!/^[0-9a-f]{32}$/.test(t)) throw new E('NOT_FOUND', 404);
     const { d } = await read(pool), o = d.orders.find(x => x.tok === t); if (!o) throw new E('NOT_FOUND', 404); const pick = (x, k) => Object.fromEntries(k.map(y => [y, x[y]]));
-    send(req, res, { s: pick(d.settings, ['name', 'phone', 'whatsapp', 'email', 'addr', 'trn', 'tax', 'taxRate', 'invTpl', 'invColor', 'invLogo', 'invNote', 'invTerms']), o: { ...pick(o, ['no', 'ts', 'status', 'invoice', 'customer', 'phone', 'emirate', 'area', 'address', 'itemsTotal', 'discount', 'tax', 'delivery', 'total', 'paid', 'method']), items: o.items.map(i => pick(i, ['name', 'nameEn', 'variant', 'sku', 'qty', 'price', 'ret'])), history: o.history.map(x => ({ to: x.to, ts: x.ts })) } });
+    send(req, res, { back: ED.back(o), rate: ED.rates(d, o), s: pick(d.settings, ['name', 'phone', 'whatsapp', 'email', 'addr', 'trn', 'tax', 'taxRate', 'invTpl', 'invColor', 'invLogo', 'invNote', 'invTerms']), o: { ...pick(o, ['no', 'ts', 'status', 'invoice', 'customer', 'phone', 'emirate', 'area', 'address', 'itemsTotal', 'discount', 'tax', 'delivery', 'total', 'paid', 'method']), items: o.items.map(i => pick(i, ['name', 'nameEn', 'variant', 'sku', 'qty', 'price', 'ret'])), history: o.history.map(x => ({ to: x.to, ts: x.ts })) } });
   },
   async 'GET robots'(req, res) { const { d } = await read(pool); res.setHeader('Content-Type', 'text/plain'); res.end(isAdmin(host(req)) || !d.settings.live ? 'User-agent: *\nDisallow: /\n' : `User-agent: *\nAllow: /\nAllow: /api/file/\nDisallow: /api/\nDisallow: /i/\n\nSitemap: https://${d.settings.domain}/sitemap.xml\n`); },
   // region only, so the server can be placed next to the database
@@ -145,7 +156,7 @@ const ADMIN = {
   // a chat is linked only by someone who opens the one-time link made here, so a stranger who finds the bot gets nothing
   async 'POST tglink'(req, res) { await boss(req); const bot = await TG.secret(pool, 'tgbot'); if (!bot) throw new E('TGBAD'); const code = randomBytes(18).toString('base64url'); await put('tgcode', code + ' ' + (Date.now() + 9e5)); send(req, res, { user: `https://t.me/${bot}?start=${code}`, group: `https://t.me/${bot}?startgroup=${code}` }); },
   async 'POST tgcheck'(req, res, ip) {
-    let d = await boss(req); await limit('tgcheck:' + ip, 60, 600); const T = await TG.secret(pool, 'tg'), [code, until] = (await TG.secret(pool, 'tgcode') || '').split(' '); if (!T || !code || +until < Date.now()) throw new E('TGCODE');
+    let d = await boss(req); await limit('tgcheck:' + ip, 150, 600); const T = await TG.secret(pool, 'tg'), [code, until] = (await TG.secret(pool, 'tgcode') || '').split(' '); if (!T || !code || +until < Date.now()) throw new E('TGCODE');
     const r = await TG.call(T, 'getUpdates', { limit: 100, allowed_updates: ['message'] }); if (!r.ok) return send(req, res, { ...await tgState(d), found: false, bad: r.msg });
     const m = r.result.map(u => u.message).filter(m => m && typeof m.text === 'string' && /^\/start(@\w+)? /.test(m.text) && m.text.split(' ')[1] === code).at(-1); if (!m) return send(req, res, { ...await tgState(d), found: false });
     const name = m.chat.title || [m.chat.first_name, m.chat.last_name].filter(Boolean).join(' ') || m.chat.username || 'محادثة'; d = await tgChat(req, { id: m.chat.id, name }); await pool.query("delete from ed_secrets where k='tgcode'");
@@ -182,7 +193,7 @@ const ADMIN = {
       const s = await read(c, true), u = await who(c, req, s.d);
       if (op === 'myPassword') { if (!await checkPw(p.old, u)) throw new E('OLDPASS'); p = await hashPw(pw); } else if (op === 'saveUser' && pw) Object.assign(p, await hashPw(pw)); else p = await lift(c, p, op === 'saveExpense');
       const x = op === 'importRows' ? ED.importRows(s.d, u, p.rows) : ED.run(s.d, op === 'storeOrder' ? (ED.can(u, 'orders') || (() => { throw new E('FORBIDDEN', 403); })(), null) : u, op, p), w = await write(c, s, x.db);
-      const EV = { sale: 'new', storeOrder: 'new', status: 'status', giveBack: 'return', payOrder: 'pay' }[op];
+      const EV = { sale: 'new', storeOrder: 'new', status: 'status', giveBack: 'return', payOrder: 'pay', refuseReturn: 'askno' }[op];
       if (EV) { const o = x.db.orders.find(o => op === 'sale' ? o.id === x.out : op === 'storeOrder' ? o.no === x.out.no : o.id === p.id); if (o && (EV !== 'new' || !s.d.orders.some(z => z.id === o.id))) tell = [() => TG.tell(pool, x.db, o, EV), () => EV === 'new' ? WA.invoiceMsg(pool, x.db, o) : EV === 'status' || (EV === 'return' && o.status === 'returned') ? WA.statusMsg(pool, x.db, o) : null]; }
       if (op === 'myPassword' || (op === 'saveUser' && pw) || op === 'deleteUser') await c.query('delete from ed_sessions where uid=$1 and t<>$2', [op === 'myPassword' ? u.id : p.id || '', sha(token(req))]);
       const me = x.db.users.find(y => y.id === u.id), same = rev === s.rev; return { out: x.out ?? null, rev: w.rev, me: bare(me), db: view(x.db, me, same ? w.changed : null), part: same };
