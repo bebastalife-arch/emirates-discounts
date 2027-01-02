@@ -76,7 +76,7 @@ function shop(d) {
   const C = ED.catalog(d), live = new Map(C.products.map(p => [p.id, p])), e = ED.empty();
   return { ...e, settings: Object.fromEntries(Object.entries(d.settings).filter(([k]) => !HIDE.includes(k))), px: (({ pinAcc, vMeta, vGoogle, vPin, ...x }) => x)(d.px || {}), fees: d.fees, qa: d.qa, sections: d.sections.filter(s => s.show), banners: C.banners, pages: C.pages,
     products: d.products.filter(p => live.has(p.id)).map(({ buy, ship, low, barcode, ...p }) => p), stock: Object.fromEntries(C.products.map(p => [p.id, { on: p.max, res: 0 }])),
-    reviews: (d.reviews || []).filter(r => r.show && live.has(r.pid)).map(r => ({ pid: r.pid, name: r.name, stars: r.stars, text: r.text, ts: r.ts, reply: r.reply })),
+    reviews: (d.reviews || []).filter(r => r.show && (!r.pid || live.has(r.pid))).map(r => ({ pid: r.pid, name: r.name, stars: r.stars, text: r.text, ts: r.ts, reply: r.reply })),
     orders: C.products.filter(p => p.best).map(p => ({ status: 'completed', items: [{ pid: p.id, qty: 13 - p.best, ret: 0 }] })) }; // order of best sellers only, no real sales
 }
 
@@ -130,7 +130,7 @@ const PUBLIC = {
   async 'GET invoice'(req, res, ip) {
     await limit('inv:' + ip, 120, 600); const t = new URL(req.url, 'http://x').searchParams.get('t') || ''; if (!/^[0-9a-f]{32}$/.test(t)) throw new E('NOT_FOUND', 404);
     const { d } = await read(pool), o = d.orders.find(x => x.tok === t); if (!o) throw new E('NOT_FOUND', 404); const pick = (x, k) => Object.fromEntries(k.map(y => [y, x[y]]));
-    send(req, res, { back: ED.back(o), rate: ED.rates(d, o), s: pick(d.settings, ['name', 'phone', 'whatsapp', 'email', 'addr', 'trn', 'tax', 'taxRate', 'invTpl', 'invColor', 'invLogo', 'invNote', 'invTerms']), o: { ...pick(o, ['no', 'ts', 'status', 'invoice', 'customer', 'phone', 'emirate', 'area', 'address', 'itemsTotal', 'discount', 'tax', 'delivery', 'total', 'paid', 'method']), items: o.items.map(i => pick(i, ['name', 'nameEn', 'variant', 'sku', 'qty', 'price', 'ret'])), history: o.history.map(x => ({ to: x.to, ts: x.ts })) } });
+    send(req, res, { back: ED.back(o), rate: ED.rates(d, o), rateShop: ED.rateShop(d, o), s: pick(d.settings, ['name', 'phone', 'whatsapp', 'email', 'addr', 'trn', 'tax', 'taxRate', 'invTpl', 'invColor', 'invLogo', 'invNote', 'invTerms']), o: { ...pick(o, ['no', 'ts', 'status', 'invoice', 'customer', 'phone', 'emirate', 'area', 'address', 'itemsTotal', 'discount', 'tax', 'delivery', 'total', 'paid', 'method']), items: o.items.map(i => pick(i, ['name', 'nameEn', 'variant', 'sku', 'qty', 'price', 'ret'])), history: o.history.map(x => ({ to: x.to, ts: x.ts })) } });
   },
   async 'GET robots'(req, res) { const { d } = await read(pool); res.setHeader('Content-Type', 'text/plain'); res.end(isAdmin(host(req)) || !d.settings.live ? 'User-agent: *\nDisallow: /\n' : `User-agent: *\nAllow: /\nAllow: /api/file/\nDisallow: /api/\nDisallow: /i/\n\nSitemap: https://${d.settings.domain}/sitemap.xml\n`); },
   // region only, so the server can be placed next to the database
