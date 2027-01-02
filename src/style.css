@@ -37,3 +37,4 @@ dialog{border:0;border-radius:12px;padding:0;width:min(680px,calc(100vw - 20px))
 @media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
 
 .c-dark{--c:#141414}.c-orange{--c:#f5a80c}.c-lime{--c:#a8d80a}.c-red{--c:#d8141c}.c-blue{--c:#1f78c8}
+dialog.ins{border:0;border-radius:14px;padding:22px;width:min(480px,calc(100vw - 24px));color:#1b1b1b;background:#fff}dialog.ins p{margin:12px 0}dialog.ins::backdrop{background:#0008}
