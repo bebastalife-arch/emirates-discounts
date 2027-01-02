@@ -5,7 +5,7 @@ export const TPL = {
   invoice: { name: 'ed_invoice_ar', text: 'مرحباً {{1}}، وصلنا طلبك رقم {{2}}. الإجمالي النهائي {{3}} درهم، والدفع: {{4}}. فاتورتك وتتبع طلبك من الزر أدناه.', ex: ['أحمد', 'ED-000001', '114.99', 'الدفع عند الاستلام'] },
   status: { name: 'ed_status_ar', text: 'مرحباً {{1}}، تحديث طلبك رقم {{2}}: {{3}}. التفاصيل من الزر أدناه.', ex: ['أحمد', 'ED-000001', 'تم تأكيد الطلب'] }
 };
-export const STEP = { confirmed: 'تم تأكيد الطلب', received: 'تم استلام الطلب للتجهيز', shipped: 'خرج الطلب للتوصيل', completed: 'تم تسليم الطلب', cancelled: 'أُلغي الطلب' };
+export const STEP = { confirmed: 'تم تأكيد الطلب', received: 'تم استلام الطلب للتجهيز', shipped: 'خرج الطلب للتوصيل', completed: 'تم تسليم الطلب', cancelled: 'أُلغي الطلب', returned: 'تم تسجيل استرجاع الطلب' };
 const PAY = { cod: 'الدفع عند الاستلام', cash: 'الدفع عند الاستلام', card: 'بطاقة', transfer: 'تحويل بنكي', credit: 'آجل' };
 const clean = s => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, 200) || '-'; // the platform refuses line breaks
 export const token = async pool => (await pool.query("select v from ed_secrets where k='wa'")).rows[0]?.v;
