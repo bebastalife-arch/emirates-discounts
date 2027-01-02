@@ -8,6 +8,8 @@ import { waitUntil } from '@vercel/functions';
 import pg from 'pg';
 import { SEND, deliver, phone, feed, card } from '../server/ads.mjs';
 import * as WA from '../server/wa.mjs';
+import * as TG from '../server/tg.mjs';
+const after = (...jobs) => waitUntil(Promise.all(jobs.map(j => Promise.resolve().then(j).catch(e => console.error('notify', e.message)))));
 const ED = createRequire(import.meta.url)('../src/engine.js');
 const kdf = promisify(pbkdf2), sha = s => createHash('sha256').update(s).digest('hex');
 const DBURL = process.env.DATABASE_URL, pool = new pg.Pool({ connectionString: DBURL, max: 4, idleTimeoutMillis: 10000, connectionTimeoutMillis: 10000 });
@@ -62,7 +64,7 @@ async function who(c, req, d) { const t = token(req), s = t && (await c.query('s
 /* ---------- what each person may see ---------- */
 const bare = ({ hash, salt, ...u }) => u;
 function view(d, u, only) {
-  const can = p => ED.can(u, p), o = { ...d, users: u.role === 'owner' ? d.users.map(bare) : [] };
+  const can = p => ED.can(u, p), o = { ...d, users: u.role === 'owner' ? d.users.map(bare) : [] }; if (!can('settings')) o.tg = {};
   if (!can('cost')) { o.products = d.products.map(p => ({ ...p, buy: 0, ship: 0 })); o.orders = d.orders.map(x => ({ ...x, items: x.items.map(i => ({ ...i, cost: 0 })) })); o.returns = d.returns.map(x => ({ ...x, cost: 0 })); }
   if (!can('purchase')) { o.purchases = []; } if (!can('purchase') && !can('parties')) o.suppliers = []; if (!can('parties') && !can('orders') && !can('sale')) o.customers = [];
   if (!['orders', 'sale', 'reports', 'returns', 'parties'].some(can)) { o.orders = []; o.payments = []; o.returns = []; }
@@ -102,7 +104,7 @@ const PUBLIC = {
   async 'POST order'(req, res, ip) {
     const p = await body(req); await limit('order:' + ip, 25, 3600);
     let ad, fresh; const out = await tx(async c => { const s = await read(c, true); if (!s.d.settings.live) throw new E('CLOSED'); if (!p.key) throw new E('BAD_INPUT'); const r = ED.run(s.d, null, 'storeOrder', { key: p.key, items: p.items, customer: p.customer, phone: p.phone, emirate: p.emirate, area: p.area }); await write(c, s, r.db); const o = r.db.orders.find(o => o.no === r.out.no); if (!s.d.orders.some(x => x.no === o.no)) fresh = [r.db, o], ad = { px: r.db.px || {}, e: event(req, p.c, { id: o.no, value: ED.r2(o.itemsTotal - o.discount), phone: phone(o.phone), items: o.items.map(i => ({ sku: i.sku, name: i.name, qty: i.qty, price: i.price })) }, r.db.settings.domain) }; return r.out; });
-    if (fresh) waitUntil(WA.invoiceMsg(pool, ...fresh).catch(e => console.error('wa', e.message)));
+    if (fresh) after(() => WA.invoiceMsg(pool, ...fresh), () => TG.tell(pool, ...fresh, 'new'));
     if (ad) waitUntil(deliver(pool, ad.px, ad.e).catch(e => console.error('ads', e.message))); send(req, res, { out });
   },
   async 'POST track'(req, res, ip) { const p = await body(req); await limit('track:' + ip, 30, 900); const { d } = await read(pool); send(req, res, { out: ED.track(d, p.no, p.phone) }); },
@@ -128,7 +130,28 @@ const event = (req, c0, x, dom) => { const c = {}; for (const k of ['fbp', 'fbc'
 const adState = async () => ({ tokens: Object.fromEntries((await pool.query('select k,right(v,4) t from ed_secrets')).rows.map(r => [r.k, r.t])), log: (await pool.query('select distinct on (k) k,ts,ev,ok,msg from ed_adlog order by k,id desc')).rows });
 const boss = async req => { const { d } = await read(pool), u = await who(pool, req, d); if (!ED.can(u, 'settings')) throw new E('FORBIDDEN', 403); return d; };
 const waState = async d => { const T = await WA.token(pool); return { token: T ? T.slice(-4) : '', tpl: await WA.templates(pool, d), texts: WA.TPL, log: (await pool.query("select ts,ev,ok,msg from ed_adlog where k='wa' order by id desc limit 8")).rows }; };
+const tgState = async d => { const T = await TG.secret(pool, 'tg'); return { token: T ? T.slice(-4) : '', bot: await TG.secret(pool, 'tgbot') || '', chats: d.tg?.chats || [], log: (await pool.query("select ts,ev,ok,msg from ed_adlog where k='tg' order by id desc limit 8")).rows }; };
+const put = (k, v) => pool.query('insert into ed_secrets values ($1,$2) on conflict (k) do update set v=excluded.v', [k, v]);
+const tgChat = (req, p) => tx(async c => { const s = await read(c, true), u = await who(c, req, s.d), r = ED.run(s.d, u, 'tgChat', p); await write(c, s, r.db); return r.db; });
 const ADMIN = {
+  async 'GET tg'(req, res) { send(req, res, await tgState(await boss(req))); },
+  async 'POST tg'(req, res, ip) {
+    const p = await body(req), d = await boss(req), t = String(p.token || '').trim(); await limit('tg:' + ip, 20, 600);
+    if (p.remove) return send(req, res, await tgState(await tgChat(req, { remove: p.remove })));
+    if (!t) { await pool.query("delete from ed_secrets where k in ('tg','tgbot','tgcode')"); return send(req, res, await tgState(d)); }
+    if (!/^\d{6,14}:[\w-]{30,60}$/.test(t)) throw new E('TOKEN'); const me = await TG.call(t, 'getMe'); if (!me.ok || !me.result?.username) throw new E('TGBAD');
+    await TG.call(t, 'deleteWebhook'); await put('tg', t); await put('tgbot', me.result.username); send(req, res, await tgState(d));
+  },
+  // a chat is linked only by someone who opens the one-time link made here, so a stranger who finds the bot gets nothing
+  async 'POST tglink'(req, res) { await boss(req); const bot = await TG.secret(pool, 'tgbot'); if (!bot) throw new E('TGBAD'); const code = randomBytes(18).toString('base64url'); await put('tgcode', code + ' ' + (Date.now() + 9e5)); send(req, res, { user: `https://t.me/${bot}?start=${code}`, group: `https://t.me/${bot}?startgroup=${code}` }); },
+  async 'POST tgcheck'(req, res, ip) {
+    let d = await boss(req); await limit('tgcheck:' + ip, 60, 600); const T = await TG.secret(pool, 'tg'), [code, until] = (await TG.secret(pool, 'tgcode') || '').split(' '); if (!T || !code || +until < Date.now()) throw new E('TGCODE');
+    const r = await TG.call(T, 'getUpdates', { limit: 100, allowed_updates: ['message'] }); if (!r.ok) return send(req, res, { ...await tgState(d), found: false, bad: r.msg });
+    const m = r.result.map(u => u.message).filter(m => m && typeof m.text === 'string' && /^\/start(@\w+)? /.test(m.text) && m.text.split(' ')[1] === code).at(-1); if (!m) return send(req, res, { ...await tgState(d), found: false });
+    const name = m.chat.title || [m.chat.first_name, m.chat.last_name].filter(Boolean).join(' ') || m.chat.username || 'محادثة'; d = await tgChat(req, { id: m.chat.id, name }); await pool.query("delete from ed_secrets where k='tgcode'");
+    await TG.call(T, 'sendMessage', { chat_id: m.chat.id, text: 'تم الربط. ستصلك هنا الطلبات الجديدة وكل تحديث عليها.' }); send(req, res, { ...await tgState(d), found: true });
+  },
+  async 'POST tgtest'(req, res, ip) { const d = await boss(req); await limit('tgtest:' + ip, 15, 600); const r = await TG.tell(pool, d, { no: 'ED-TEST', channel: 'store', customer: 'تجربة', phone: '', emirate: 'دبي', area: '', items: [{ name: 'منتج تجريبي', qty: 1 }], itemsTotal: 0, discount: 0, tax: 0, delivery: 0, total: 0, paid: 0, method: 'cod', history: [] }, 'new'); send(req, res, { ...await tgState(d), result: r.find(z => !z.ok) || r[0] || { ok: false, msg: 'not linked' } }); },
   async 'GET wa'(req, res) { send(req, res, await waState(await boss(req))); },
   async 'POST wa'(req, res) { const p = await body(req), d = await boss(req), t = String(p.token || '').trim(); if (!t) await pool.query("delete from ed_secrets where k='wa'"); else { if (!/^[\x21-\x7e]{20,1000}$/.test(t)) throw new E('TOKEN'); await pool.query("insert into ed_secrets values ('wa',$1) on conflict (k) do update set v=excluded.v", [t]); } send(req, res, await waState(d)); },
   async 'POST watpl'(req, res, ip) { const d = await boss(req); await limit('watpl:' + ip, 10, 600); const bad = await WA.makeTemplates(pool, d); send(req, res, { ...await waState(d), bad }); },
@@ -137,7 +160,9 @@ const ADMIN = {
   async 'POST ads'(req, res) { const p = await body(req); await boss(req); if (!Object.hasOwn(SEND, p.k)) throw new E('BAD_INPUT'); const t = String(p.token || '').trim(); if (!t) await pool.query('delete from ed_secrets where k=$1', [p.k]); else { if (!/^[\x21-\x7e]{20,1000}$/.test(t)) throw new E('TOKEN'); await pool.query('insert into ed_secrets values ($1,$2) on conflict (k) do update set v=excluded.v', [p.k, t]); } send(req, res, await adState()); },
   async 'POST adstest'(req, res, ip) { const p = await body(req), d = await boss(req); await limit('adstest:' + ip, 20, 600); if (!Object.hasOwn(SEND, p.k)) throw new E('BAD_INPUT'); const i = ED.catalog(d).products[0], r = await deliver(pool, d.px || {}, event(req, null, { test: true, code: String(p.code || '').trim().slice(0, 40), id: 'test.' + Date.now(), value: i?.price || 1, items: i ? [{ sku: i.sku, name: i.name, qty: 1, price: i.price }] : [] }, d.settings.domain), p.k); send(req, res, { ...await adState(), result: r[p.k] || { ok: false, msg: 'not set up' } }); },
   async 'GET state'(req, res) {
-    const s = await read(pool); if (!s.d.users.length) return send(req, res, { setup: true }); const u = await who(pool, req, s.d), r = new URL(req.url, 'http://x').searchParams.get('rev');
+    let s = await read(pool); if (!s.d.users.length) return send(req, res, { setup: true }); let u = await who(pool, req, s.d);
+    if (ED.noLink(s.d)) { await tx(async c => { const x = await read(c, true); if (ED.noLink(x.d)) await write(c, x, ED.links(x.d)); }); s = await read(pool); }
+    const r = new URL(req.url, 'http://x').searchParams.get('rev');
     if (r !== null && +r === s.rev) return send(req, res, { rev: s.rev, me: bare(u), traffic: ED.can(u, 'reports') || ED.can(u, 'store') ? await readTraffic(pool) : null }); send(req, res, await full(pool, req, s, u));
   },
   async 'POST setup'(req, res, ip) {
@@ -157,10 +182,11 @@ const ADMIN = {
       const s = await read(c, true), u = await who(c, req, s.d);
       if (op === 'myPassword') { if (!await checkPw(p.old, u)) throw new E('OLDPASS'); p = await hashPw(pw); } else if (op === 'saveUser' && pw) Object.assign(p, await hashPw(pw)); else p = await lift(c, p, op === 'saveExpense');
       const x = op === 'importRows' ? ED.importRows(s.d, u, p.rows) : ED.run(s.d, op === 'storeOrder' ? (ED.can(u, 'orders') || (() => { throw new E('FORBIDDEN', 403); })(), null) : u, op, p), w = await write(c, s, x.db);
-      if (['sale', 'storeOrder', 'status'].includes(op)) { const o = x.db.orders.find(o => op === 'status' ? o.id === p.id : op === 'sale' ? o.id === x.out : o.no === x.out.no); if (o && (op === 'status' || !s.d.orders.some(z => z.id === o.id))) tell = () => op === 'status' ? WA.statusMsg(pool, x.db, o) : WA.invoiceMsg(pool, x.db, o); }
+      const EV = { sale: 'new', storeOrder: 'new', status: 'status', giveBack: 'return', payOrder: 'pay' }[op];
+      if (EV) { const o = x.db.orders.find(o => op === 'sale' ? o.id === x.out : op === 'storeOrder' ? o.no === x.out.no : o.id === p.id); if (o && (EV !== 'new' || !s.d.orders.some(z => z.id === o.id))) tell = [() => TG.tell(pool, x.db, o, EV), () => EV === 'new' ? WA.invoiceMsg(pool, x.db, o) : EV === 'status' || (EV === 'return' && o.status === 'returned') ? WA.statusMsg(pool, x.db, o) : null]; }
       if (op === 'myPassword' || (op === 'saveUser' && pw) || op === 'deleteUser') await c.query('delete from ed_sessions where uid=$1 and t<>$2', [op === 'myPassword' ? u.id : p.id || '', sha(token(req))]);
       const me = x.db.users.find(y => y.id === u.id), same = rev === s.rev; return { out: x.out ?? null, rev: w.rev, me: bare(me), db: view(x.db, me, same ? w.changed : null), part: same };
-    }); if (tell) waitUntil(Promise.resolve(tell()).catch(e => console.error('wa', e.message))); send(req, res, r);
+    }); if (tell) after(...tell); send(req, res, r);
   }
 };
 async function file(req, res, id) {

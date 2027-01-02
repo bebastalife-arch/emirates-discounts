@@ -22,11 +22,11 @@ const ED = (() => {
   const can = (u, p) => !!u && (u.role === 'owner' || (u.perms || preset(u.role)).includes(p));
   const need = (u, p) => { if (!can(u, p)) fail('FORBIDDEN'); };
   // preparing and ready are kept for orders saved before the received step
-  const FLOW = { new: ['confirmed', 'cancelled'], confirmed: ['received', 'cancelled'], received: ['shipped', 'cancelled'], preparing: ['shipped', 'cancelled'], ready: ['shipped', 'cancelled'], shipped: ['completed', 'cancelled'], completed: ['cancelled'], cancelled: [], returned: [] };
+  const FLOW = { new: ['confirmed', 'cancelled'], confirmed: ['received', 'cancelled'], received: ['shipped', 'cancelled'], preparing: ['shipped', 'cancelled'], ready: ['shipped', 'cancelled'], shipped: ['completed', 'returned', 'cancelled'], completed: ['cancelled'], cancelled: [], returned: [] };
 
   const empty = () => ({ v: 1, counters: {}, settings: { name: 'Emirates Discounts', phone: '', currency: 'AED', tax: false, taxRate: 5, credit: false, lowStock: 3, storeOpen: true, live: false, delivery: 25, whatsapp: '971581404496', headline: '', headlineEn: '', payCod: true, bank: '', addr: '', trn: '', invTpl: 'label', invColor: '#2f7d12', invLogo: true, invBar: true, invNote: '', invTerms: '', domain: 'emiratesdiscounts.store', seoTitle: '', seoTitleEn: '', seoDesc: '', seoDescEn: '', keywords: '', keywordsEn: '', announce: '', announceEn: '', policy: '', policyEn: '', smartOffers: true, smartBest: true, smartNew: true, smartUnder: true, underPrice: 99, theme: 'mega', dark2: true, email: '', instagram: '', facebook: '', tiktok: '', snapchat: '', youtube: '', x: '', telegram: '', linkedin: '', pinterest: '', about: '', aboutEn: '', footNote: '', footNoteEn: '',
       color: '#a8d80a', dark: '#141414', radius: 10, cols: 6, side: true, feeByEmirate: false, bot: true, botName: 'مساعد المتجر', botNameEn: 'Store assistant', botHi: '', botHiEn: '', watch: true },
-    px: {}, wa: {}, fees: {}, users: [], pages: [], qa: [], banners: [],
+    px: {}, wa: {}, tg: {}, fees: {}, users: [], pages: [], qa: [], banners: [],
     sections: [], products: [], stock: {}, moves: [], suppliers: [], customers: [], purchases: [], orders: [], payments: [], returns: [], expenses: [], audit: [] });
   const next = (d, k, pre) => pre + String(d.counters[k] = (d.counters[k] || 0) + 1).padStart(6, '0');
   const log = (d, u, act, ref, note) => d.audit.push({ ts: now(), by: u ? u.name : 'المتجر', act, ref, note });
@@ -70,6 +70,7 @@ const ED = (() => {
   const payState = o => o.paid >= o.total ? 'paid' : o.paid > 0 ? 'partial' : 'unpaid';
   const rnd = () => [...globalThis.crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, '0')).join(''); // secret part of the customer's invoice link
   const invoice = (d, o) => { if (!o.tok) o.tok = rnd(); if (!o.invoice) o.invoice = { no: next(d, 'invoice', 'INV-'), ts: now(), void: false }; };
+  const noLink = d => d.orders.some(o => o.invoice && !o.tok), links = db => { const d = structuredClone(db); d.orders.forEach(o => { if (o.invoice && !o.tok) o.tok = rnd(); }); return d; }; // invoices issued before the link existed
   const hist = (o, u, to, note) => o.history.push({ ts: now(), from: o.status, to, by: u ? u.name : 'المتجر', note: note || '' });
   const base = (p, d) => ({ demo: !!p.demo, id: id('o'), no: next(d, 'order', 'ED-'), key: str(p.key, 60), ts: now(), customer: str(p.customer, 100), phone: phone(p.phone), email: str(p.email, 120), emirate: str(p.emirate, 40), area: str(p.area, 100), address: str(p.address), notes: str(p.notes, 500), history: [], paid: 0, reserved: false, deducted: false });
 
@@ -85,6 +86,7 @@ const ED = (() => {
   // ad platform numbers. The owner may paste the number alone or the whole code from the platform
   const PX = { meta: /(?<!\d)(\d{14,17})(?!\d)/, tiktok: /(?<![A-Z0-9])([A-Z0-9]{18,24})(?![A-Z0-9])/, snap: /([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})/i, ga4: /(?<!\w)(G-[A-Z0-9]{6,14})(?!\w)/, gads: /(?<!\w)(AW-\d{8,12})(?!\d)/, gadsLabel: /(?:^|AW-\d{8,12}\/)([\w-]{8,40})(?:$|['"])/, gtm: /(?<!\w)(GTM-[A-Z0-9]{5,10})(?!\w)/, pin: /(?<!\d)(\d{13})(?!\d)/, pinAcc: /^(\d{8,20})$/, x: /(?:^|config['"], ?['"])([a-z0-9]{4,8})(?:$|['"])/, xBuy: /(tw-[a-z0-9]{4,8}-[a-z0-9]{4,8})/, li: /(?:^|partner_id\W+)(\d{5,10})(?!\d)/, liBuy: /(?:^|conversion_id\W+)(\d{5,12})(?!\d)/, clarity: /(?:^|script['"], ?['"])([a-z0-9]{8,12})(?:$|['"])/, vMeta: /(?:^|content=['"]|verification=)([a-z0-9]{20,40})(?:$|['"])/, vGoogle: /(?:^|content=['"]|verification=)([\w-]{30,70})(?:$|['"])/, vPin: /(?:^|content=['"])([0-9a-f]{32})(?:$|['"])/ };
   const ops = {
+    tgChat(d, u, p) { need(u, 'settings'); d.tg = d.tg || {}; d.tg.chats = d.tg.chats || []; if (p.remove) d.tg.chats = d.tg.chats.filter(c => c.id !== String(p.remove)); if (p.id) { const c = { id: String(p.id).slice(0, 30), name: str(p.name, 100) }; if (!/^-?\d+$/.test(c.id)) fail('BAD_INPUT'); d.tg.chats = [...d.tg.chats.filter(x => x.id !== c.id), c].slice(-10); } log(d, u, p.remove ? 'إيقاف إشعارات تيليجرام' : 'تفعيل إشعارات تيليجرام', str(p.name, 100)); },
     whats(d, u, p) { need(u, 'settings'); d.wa = d.wa || {}; for (const k of ['phoneId', 'waba']) if (k in p) { const v = str(p[k], 40); if (v && !/^\d{8,20}$/.test(v)) fail('PIXEL'); d.wa[k] = v; } log(d, u, 'ربط واتساب', ''); },
     pixels(d, u, p) { need(u, 'settings'); d.px = d.px || {}; for (const k in PX) if (k in p) { const v = str(p[k], 6000); if (!v) delete d.px[k]; else { const m = PX[k].exec(v); if (!m) fail('PIXEL'); d.px[k] = m[1]; } } if ('match' in p) d.px.match = !!p.match; log(d, u, 'ربط منصات الإعلان', Object.keys(p).filter(k => k in PX || k === 'match').join('، ')); },
     // first run only: creates the owner account
@@ -191,18 +193,19 @@ const ED = (() => {
       each(o, (k, q) => { if (avail(d, k) < q) fail('NO_STOCK'); }); o.customerId = customer(d, p); hist(o, null, 'new'); o.status = 'new'; invoice(d, o); d.orders.push(o); log(d, null, 'طلب من المتجر', o.no, o.total); return { no: o.no, total: o.total, tok: o.tok };
     },
     status(d, u, p) {
-      need(u, 'orders'); if (p.to === 'cancelled') need(u, 'cancel'); const o = ord(d, p.id), note = str(p.note, 200);
+      need(u, 'orders'); if (p.to === 'cancelled') need(u, 'cancel'); if (p.to === 'returned') need(u, 'returns'); const o = ord(d, p.id), note = str(p.note, 200);
       if (!FLOW[o.status].includes(p.to)) fail('FLOW');
       if (p.to === 'confirmed' && !o.reserved) { each(o, (k, q) => move(d, u, k, 'reserve', 0, q, o.no)); o.reserved = true; }
       if (p.to === 'completed' && !o.deducted) {
         each(o, (k, q) => move(d, u, k, 'sale', -q, o.reserved ? -q : 0, o.no)); o.reserved = false; o.deducted = true; o.done = now(); invoice(d, o);
         if (o.method === 'cod' && o.paid < o.total) { pay(d, u, o, 'in', r2(o.total - o.paid), 'cod', 'تحصيل عند الاستلام'); o.paid = o.total; }
       }
-      if (p.to === 'cancelled') {
+      if (p.to === 'returned' && !note) fail('REASON');
+      if (p.to === 'cancelled' || p.to === 'returned') { // returned here: the customer refused it at the door, so nothing was sold
         if (o.reserved) { each(o, (k, q) => move(d, u, k, 'release', 0, -q, o.no, note)); o.reserved = false; }
         else if (o.deducted) { o.items.forEach(i => i.qty > i.ret && move(d, u, i.pid, 'cancel', i.qty - i.ret, 0, o.no, note)); }
         if (o.invoice) o.invoice.void = true;
-        const back = r2(o.paid - refunds(d, o)); if (back > 0) pay(d, u, o, 'out', back, o.method, 'استرداد بسبب الإلغاء');
+        const back = r2(o.paid - refunds(d, o)); if (back > 0) pay(d, u, o, 'out', back, o.method, p.to === 'returned' ? 'استرداد: رفض الاستلام' : 'استرداد بسبب الإلغاء');
       }
       hist(o, u, p.to, note); o.status = p.to; log(d, u, 'حالة الطلب: ' + p.to, o.no, note);
     },
@@ -266,7 +269,7 @@ const ED = (() => {
   }
   function track(d, no, ph) { const o = d.orders.find(x => x.no === String(no).trim().toUpperCase()), a = phone(ph); return o && a.length >= 9 && a.slice(-9) === o.phone.slice(-9) ? { no: o.no, status: o.status, total: o.total, ts: o.ts, history: o.history.map(h => ({ to: h.to, ts: h.ts })), items: o.items.map(i => ({ name: i.name, nameEn: i.nameEn, qty: i.qty })) } : null; }
   function report(d, from, to) {
-    const inR = x => x >= from && x <= to, sold = d.orders.filter(o => ['completed', 'returned'].includes(o.status)), S = sold.filter(o => inR(day(o.done))), live = new Set(sold.map(o => o.id));
+    const inR = x => x >= from && x <= to, sold = d.orders.filter(o => ['completed', 'returned'].includes(o.status) && o.done), S = sold.filter(o => inR(day(o.done))), live = new Set(sold.map(o => o.id));
     const R = d.returns.filter(r => live.has(r.order) && inR(day(r.ts))), E = d.expenses.filter(e => !e.void && inR(e.date)), add = (a, f) => r2(a.reduce((x, y) => x + f(y), 0));
     const gross = add(S, o => o.itemsTotal - o.discount), returned = add(R, r => r.value), cogs = r2(add(S, o => o.items.reduce((a, i) => a + i.qty * i.cost, 0)) - add(R, r => r.cost)), expenses = add(E, e => e.amount), sales = r2(gross - returned);
     const days = {}; const dd = k => days[k] = days[k] || { sales: 0, profit: 0 };
@@ -278,6 +281,6 @@ const ED = (() => {
       top: Object.values(top).filter(t => t.qty > 0).sort((a, b) => b.qty - a.qty), purchases: add(P, p => p.total), due: add(d.purchases, p => p.total - p.paid), owed: add(d.orders.filter(o => o.status === 'completed'), o => Math.max(0, o.total - o.paid)),
       status: d.orders.filter(o => inR(day(o.ts))).reduce((m, o) => (m[o.status] = (m[o.status] || 0) + 1, m), {}), stockValue: add(d.products, p => (d.stock[p.id]?.on || 0) * cost(p)), out: act.filter(p => avail(d, p.id) <= 0), low: act.filter(p => avail(d, p.id) > 0 && avail(d, p.id) <= p.low), idle: act.filter(p => (d.stock[p.id]?.on || 0) > 0 && !top[p.id]), noCost: act.filter(p => !cost(p)) };
   }
-  return { emirateOf, ALL, preset, fee, BLOCKS, setNow, hit, traffic, inSection, empty, run, importRows, can, FLOW, catalog, track, report, avail, price, cost, day, payState, r2, isLive };
+  return { emirateOf, ALL, preset, fee, BLOCKS, setNow, hit, traffic, inSection, empty, run, noLink, links, importRows, can, FLOW, catalog, track, report, avail, price, cost, day, payState, r2, isLive };
 })();
 if (typeof module !== 'undefined') module.exports = ED;
