@@ -14,7 +14,7 @@ def page(title,js,css2,store,body,inner=False):
     else: dat+='const STORE_HTML='+json.dumps(STH,ensure_ascii=False).replace('</','<\\/').replace('<!--','<\\!--').replace('<script','<\\u0073cript')+';'
     dat+='const TH='+('/*TH*/{}' if store and inner else R('assets/thumbs.json'))+';'
     jb='' if store else f'<script>{safe(R("assets/JsBarcode.code128.min.js"))}</script>'
-    return f'<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title><style>{css}{R("src/style.css")}{R('src/'+css2)}</style><style id="pgs"></style></head><body>{body}{jb}<script>{safe(R("src/engine.js"))}</script><script>{dat}\n{safe(R("src/catalog.js"))}\n{safe(R("src/areas.js"))}\n{safe(R("src/demo.js"))}\n{safe(R("src/core.js"))}\n{safe(R('src/'+js))}</script></body></html>'
+    return f'<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title}</title><style>{css}{R("src/style.css")}{R("src/invoice.css")}{R('src/'+css2)}</style><style id="pgs"></style></head><body>{body}{jb}<script>{safe(R("src/engine.js"))}</script><script>{dat}\n{safe(R("src/catalog.js"))}\n{safe(R("src/areas.js"))}\n{safe(R("src/demo.js"))}\n{safe(R("src/core.js"))}\n{safe(R("src/invoice.js"))}\n{safe(R('src/'+js))}</script></body></html>'
 O='dist/'
 T='<div id="app"></div><div id="toast" role="status"></div>'
 BS=T+'<div id="ov" onclick="closeSide();closeCart()"></div><aside id="cd" aria-label="Cart"></aside><div id="bp" role="dialog" aria-label="Assistant"></div><dialog id="qd"></dialog>'

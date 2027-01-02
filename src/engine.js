@@ -21,11 +21,12 @@ const ED = (() => {
   const preset = r => PERMS[r] === '*' ? ALL : (PERMS[r] || '').split(' ').filter(Boolean);
   const can = (u, p) => !!u && (u.role === 'owner' || (u.perms || preset(u.role)).includes(p));
   const need = (u, p) => { if (!can(u, p)) fail('FORBIDDEN'); };
-  const FLOW = { new: ['confirmed', 'cancelled'], confirmed: ['preparing', 'cancelled'], preparing: ['ready', 'cancelled'], ready: ['shipped', 'cancelled'], shipped: ['completed', 'cancelled'], completed: ['cancelled'], cancelled: [], returned: [] };
+  // preparing and ready are kept for orders saved before the received step
+  const FLOW = { new: ['confirmed', 'cancelled'], confirmed: ['received', 'cancelled'], received: ['shipped', 'cancelled'], preparing: ['shipped', 'cancelled'], ready: ['shipped', 'cancelled'], shipped: ['completed', 'cancelled'], completed: ['cancelled'], cancelled: [], returned: [] };
 
   const empty = () => ({ v: 1, counters: {}, settings: { name: 'Emirates Discounts', phone: '', currency: 'AED', tax: false, taxRate: 5, credit: false, lowStock: 3, storeOpen: true, live: false, delivery: 25, whatsapp: '971581404496', headline: '', headlineEn: '', payCod: true, bank: '', addr: '', trn: '', invTpl: 'label', invColor: '#2f7d12', invLogo: true, invBar: true, invNote: '', invTerms: '', domain: 'emiratesdiscounts.store', seoTitle: '', seoTitleEn: '', seoDesc: '', seoDescEn: '', keywords: '', keywordsEn: '', announce: '', announceEn: '', policy: '', policyEn: '', smartOffers: true, smartBest: true, smartNew: true, smartUnder: true, underPrice: 99, theme: 'mega', dark2: true, email: '', instagram: '', facebook: '', tiktok: '', snapchat: '', youtube: '', x: '', telegram: '', linkedin: '', pinterest: '', about: '', aboutEn: '', footNote: '', footNoteEn: '',
       color: '#a8d80a', dark: '#141414', radius: 10, cols: 6, side: true, feeByEmirate: false, bot: true, botName: 'مساعد المتجر', botNameEn: 'Store assistant', botHi: '', botHiEn: '', watch: true },
-    px: {}, fees: {}, users: [], pages: [], qa: [], banners: [],
+    px: {}, wa: {}, fees: {}, users: [], pages: [], qa: [], banners: [],
     sections: [], products: [], stock: {}, moves: [], suppliers: [], customers: [], purchases: [], orders: [], payments: [], returns: [], expenses: [], audit: [] });
   const next = (d, k, pre) => pre + String(d.counters[k] = (d.counters[k] || 0) + 1).padStart(6, '0');
   const log = (d, u, act, ref, note) => d.audit.push({ ts: now(), by: u ? u.name : 'المتجر', act, ref, note });
@@ -67,7 +68,8 @@ const ED = (() => {
   }
   const pay = (d, u, o, dir, amount, method, note) => amount > 0 && d.payments.push({ id: id('p'), ts: now(), dir, order: o.id, amount, method, note: note || '', by: u ? u.name : '' });
   const payState = o => o.paid >= o.total ? 'paid' : o.paid > 0 ? 'partial' : 'unpaid';
-  const invoice = (d, o) => { if (!o.invoice) o.invoice = { no: next(d, 'invoice', 'INV-'), ts: now(), void: false }; };
+  const rnd = () => [...globalThis.crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, '0')).join(''); // secret part of the customer's invoice link
+  const invoice = (d, o) => { if (!o.tok) o.tok = rnd(); if (!o.invoice) o.invoice = { no: next(d, 'invoice', 'INV-'), ts: now(), void: false }; };
   const hist = (o, u, to, note) => o.history.push({ ts: now(), from: o.status, to, by: u ? u.name : 'المتجر', note: note || '' });
   const base = (p, d) => ({ demo: !!p.demo, id: id('o'), no: next(d, 'order', 'ED-'), key: str(p.key, 60), ts: now(), customer: str(p.customer, 100), phone: phone(p.phone), email: str(p.email, 120), emirate: str(p.emirate, 40), area: str(p.area, 100), address: str(p.address), notes: str(p.notes, 500), history: [], paid: 0, reserved: false, deducted: false });
 
@@ -83,6 +85,7 @@ const ED = (() => {
   // ad platform numbers. The owner may paste the number alone or the whole code from the platform
   const PX = { meta: /(?<!\d)(\d{14,17})(?!\d)/, tiktok: /(?<![A-Z0-9])([A-Z0-9]{18,24})(?![A-Z0-9])/, snap: /([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})/i, ga4: /(?<!\w)(G-[A-Z0-9]{6,14})(?!\w)/, gads: /(?<!\w)(AW-\d{8,12})(?!\d)/, gadsLabel: /(?:^|AW-\d{8,12}\/)([\w-]{8,40})(?:$|['"])/, gtm: /(?<!\w)(GTM-[A-Z0-9]{5,10})(?!\w)/, pin: /(?<!\d)(\d{13})(?!\d)/, pinAcc: /^(\d{8,20})$/, x: /(?:^|config['"], ?['"])([a-z0-9]{4,8})(?:$|['"])/, xBuy: /(tw-[a-z0-9]{4,8}-[a-z0-9]{4,8})/, li: /(?:^|partner_id\W+)(\d{5,10})(?!\d)/, liBuy: /(?:^|conversion_id\W+)(\d{5,12})(?!\d)/, clarity: /(?:^|script['"], ?['"])([a-z0-9]{8,12})(?:$|['"])/, vMeta: /(?:^|content=['"]|verification=)([a-z0-9]{20,40})(?:$|['"])/, vGoogle: /(?:^|content=['"]|verification=)([\w-]{30,70})(?:$|['"])/, vPin: /(?:^|content=['"])([0-9a-f]{32})(?:$|['"])/ };
   const ops = {
+    whats(d, u, p) { need(u, 'settings'); d.wa = d.wa || {}; for (const k of ['phoneId', 'waba']) if (k in p) { const v = str(p[k], 40); if (v && !/^\d{8,20}$/.test(v)) fail('PIXEL'); d.wa[k] = v; } log(d, u, 'ربط واتساب', ''); },
     pixels(d, u, p) { need(u, 'settings'); d.px = d.px || {}; for (const k in PX) if (k in p) { const v = str(p[k], 6000); if (!v) delete d.px[k]; else { const m = PX[k].exec(v); if (!m) fail('PIXEL'); d.px[k] = m[1]; } } if ('match' in p) d.px.match = !!p.match; log(d, u, 'ربط منصات الإعلان', Object.keys(p).filter(k => k in PX || k === 'match').join('، ')); },
     // first run only: creates the owner account
     setup(d, _u, p) { if (d.users.length) fail('FORBIDDEN'); const name = str(p.name, 80); if (!name) fail('NAME'); if (!p.hash || !p.salt) fail('PASS'); d.users.push({ id: id('u'), name, email: mail(p.email), role: 'owner', perms: null, hash: str(p.hash, 200), salt: str(p.salt, 80), active: true, ts: now() }); },
@@ -173,18 +176,19 @@ const ED = (() => {
       need(u, 'sale'); const key = str(p.key, 60), dup = key && d.orders.find(o => o.key === key); if (dup) return dup.id;
       if (!str(p.customer) || !phone(p.phone)) fail('CUSTOMER');
       const discount = num(p.discount); if (discount && !can(u, 'discount')) fail('FORBIDDEN');
-      const items = lines(d, p.items, false, can(u, 'price')), t = totals(d, items, discount, num(p.delivery)), method = str(p.method, 20) || 'cash';
+      const items = lines(d, p.items, false, can(u, 'price')), t = totals(d, items, discount, num(p.delivery)), method = str(p.method, 20) || 'cod', later = !!p.later;
       if (method === 'credit' && !d.settings.credit) fail('CREDIT');
       const o = Object.assign(base(p, d), t, { channel: 'pos', items, method }); o.customerId = customer(d, p);
-      hist(o, u, 'completed'); o.status = 'completed'; o.done = o.ts; each(o, (k, q) => move(d, u, k, 'sale', -q, 0, o.no)); o.deducted = true;
-      o.paid = method === 'credit' ? num(p.paid) : t.total; if (o.paid > o.total) fail('BAD_INPUT'); pay(d, u, o, 'in', o.paid, method); invoice(d, o); d.orders.push(o); log(d, u, 'بيع مباشر', o.no, o.total); return o.id;
+      if (later) { each(o, (k, q) => { if (avail(d, k) < q) fail('NO_STOCK'); }); hist(o, u, 'confirmed'); o.status = 'confirmed'; each(o, (k, q) => move(d, u, k, 'reserve', 0, q, o.no)); o.reserved = true; }
+      else { hist(o, u, 'completed'); o.status = 'completed'; o.done = o.ts; each(o, (k, q) => move(d, u, k, 'sale', -q, 0, o.no)); o.deducted = true; }
+      o.paid = method === 'credit' ? num(p.paid) : later && method === 'cod' ? 0 : t.total; if (o.paid > o.total) fail('BAD_INPUT'); pay(d, u, o, 'in', o.paid, method); invoice(d, o); d.orders.push(o); log(d, u, later ? 'بيع مع توصيل' : 'بيع مباشر', o.no, o.total); return o.id;
     },
     storeOrder(d, _u, p) {
-      const s = d.settings, key = str(p.key, 60), dup = key && d.orders.find(o => o.key === key); if (dup) return { no: dup.no, total: dup.total };
+      const s = d.settings, key = str(p.key, 60), dup = key && d.orders.find(o => o.key === key); if (dup) return { no: dup.no, total: dup.total, tok: dup.tok };
       if (!s.storeOpen) fail('CLOSED'); if (!str(p.customer) || phone(p.phone).length < 9 || !str(p.area)) fail('CUSTOMER');
       const method = s.payCod ? 'cod' : fail('CLOSED'); p = { ...p, emirate: EMS.some(x => x[0] === p.emirate) ? p.emirate : emirateOf(p.area) }; if (!p.emirate) fail('CUSTOMER');
       const items = lines(d, p.items, true, false), o = Object.assign(base(p, d), totals(d, items, 0, fee(d, str(p.emirate, 40))), { channel: 'store', items, method });
-      each(o, (k, q) => { if (avail(d, k) < q) fail('NO_STOCK'); }); o.customerId = customer(d, p); hist(o, null, 'new'); o.status = 'new'; d.orders.push(o); log(d, null, 'طلب من المتجر', o.no, o.total); return { no: o.no, total: o.total };
+      each(o, (k, q) => { if (avail(d, k) < q) fail('NO_STOCK'); }); o.customerId = customer(d, p); hist(o, null, 'new'); o.status = 'new'; invoice(d, o); d.orders.push(o); log(d, null, 'طلب من المتجر', o.no, o.total); return { no: o.no, total: o.total, tok: o.tok };
     },
     status(d, u, p) {
       need(u, 'orders'); if (p.to === 'cancelled') need(u, 'cancel'); const o = ord(d, p.id), note = str(p.note, 200);
@@ -196,12 +200,13 @@ const ED = (() => {
       }
       if (p.to === 'cancelled') {
         if (o.reserved) { each(o, (k, q) => move(d, u, k, 'release', 0, -q, o.no, note)); o.reserved = false; }
-        else if (o.deducted) { o.items.forEach(i => i.qty > i.ret && move(d, u, i.pid, 'cancel', i.qty - i.ret, 0, o.no, note)); if (o.invoice) o.invoice.void = true; }
+        else if (o.deducted) { o.items.forEach(i => i.qty > i.ret && move(d, u, i.pid, 'cancel', i.qty - i.ret, 0, o.no, note)); }
+        if (o.invoice) o.invoice.void = true;
         const back = r2(o.paid - refunds(d, o)); if (back > 0) pay(d, u, o, 'out', back, o.method, 'استرداد بسبب الإلغاء');
       }
       hist(o, u, p.to, note); o.status = p.to; log(d, u, 'حالة الطلب: ' + p.to, o.no, note);
     },
-    issue(d, u, p) { need(u, 'orders'); const o = ord(d, p.id); if (['new', 'cancelled'].includes(o.status)) fail('FLOW'); invoice(d, o); log(d, u, 'إصدار فاتورة', o.no, o.invoice.no); return o.id; },
+    issue(d, u, p) { need(u, 'orders'); const o = ord(d, p.id); if (o.status === 'cancelled') fail('FLOW'); invoice(d, o); log(d, u, 'إصدار فاتورة', o.no, o.invoice.no); return o.id; },
     payOrder(d, u, p) { need(u, 'orders'); const o = ord(d, p.id), a = num(p.amount); if (['cancelled', 'returned'].includes(o.status) || !a || r2(o.paid + a) > o.total) fail('BAD_INPUT'); o.paid = r2(o.paid + a); pay(d, u, o, 'in', a, str(p.method, 20) || o.method); log(d, u, 'دفعة من عميل', o.no, a); },
     giveBack(d, u, p) {
       need(u, 'returns'); const o = ord(d, p.id); if (o.status !== 'completed') fail('FLOW');
