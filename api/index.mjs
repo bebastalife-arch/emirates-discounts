@@ -137,7 +137,9 @@ const ADMIN = {
   async 'POST ads'(req, res) { const p = await body(req); await boss(req); if (!Object.hasOwn(SEND, p.k)) throw new E('BAD_INPUT'); const t = String(p.token || '').trim(); if (!t) await pool.query('delete from ed_secrets where k=$1', [p.k]); else { if (!/^[\x21-\x7e]{20,1000}$/.test(t)) throw new E('TOKEN'); await pool.query('insert into ed_secrets values ($1,$2) on conflict (k) do update set v=excluded.v', [p.k, t]); } send(req, res, await adState()); },
   async 'POST adstest'(req, res, ip) { const p = await body(req), d = await boss(req); await limit('adstest:' + ip, 20, 600); if (!Object.hasOwn(SEND, p.k)) throw new E('BAD_INPUT'); const i = ED.catalog(d).products[0], r = await deliver(pool, d.px || {}, event(req, null, { test: true, code: String(p.code || '').trim().slice(0, 40), id: 'test.' + Date.now(), value: i?.price || 1, items: i ? [{ sku: i.sku, name: i.name, qty: 1, price: i.price }] : [] }, d.settings.domain), p.k); send(req, res, { ...await adState(), result: r[p.k] || { ok: false, msg: 'not set up' } }); },
   async 'GET state'(req, res) {
-    const s = await read(pool); if (!s.d.users.length) return send(req, res, { setup: true }); const u = await who(pool, req, s.d), r = new URL(req.url, 'http://x').searchParams.get('rev');
+    let s = await read(pool); if (!s.d.users.length) return send(req, res, { setup: true }); let u = await who(pool, req, s.d);
+    if (ED.noLink(s.d)) { await tx(async c => { const x = await read(c, true); if (ED.noLink(x.d)) await write(c, x, ED.links(x.d)); }); s = await read(pool); }
+    const r = new URL(req.url, 'http://x').searchParams.get('rev');
     if (r !== null && +r === s.rev) return send(req, res, { rev: s.rev, me: bare(u), traffic: ED.can(u, 'reports') || ED.can(u, 'store') ? await readTraffic(pool) : null }); send(req, res, await full(pool, req, s, u));
   },
   async 'POST setup'(req, res, ip) {

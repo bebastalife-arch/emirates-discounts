@@ -70,6 +70,7 @@ const ED = (() => {
   const payState = o => o.paid >= o.total ? 'paid' : o.paid > 0 ? 'partial' : 'unpaid';
   const rnd = () => [...globalThis.crypto.getRandomValues(new Uint8Array(16))].map(x => x.toString(16).padStart(2, '0')).join(''); // secret part of the customer's invoice link
   const invoice = (d, o) => { if (!o.tok) o.tok = rnd(); if (!o.invoice) o.invoice = { no: next(d, 'invoice', 'INV-'), ts: now(), void: false }; };
+  const noLink = d => d.orders.some(o => o.invoice && !o.tok), links = db => { const d = structuredClone(db); d.orders.forEach(o => { if (o.invoice && !o.tok) o.tok = rnd(); }); return d; }; // invoices issued before the link existed
   const hist = (o, u, to, note) => o.history.push({ ts: now(), from: o.status, to, by: u ? u.name : 'المتجر', note: note || '' });
   const base = (p, d) => ({ demo: !!p.demo, id: id('o'), no: next(d, 'order', 'ED-'), key: str(p.key, 60), ts: now(), customer: str(p.customer, 100), phone: phone(p.phone), email: str(p.email, 120), emirate: str(p.emirate, 40), area: str(p.area, 100), address: str(p.address), notes: str(p.notes, 500), history: [], paid: 0, reserved: false, deducted: false });
 
@@ -278,6 +279,6 @@ const ED = (() => {
       top: Object.values(top).filter(t => t.qty > 0).sort((a, b) => b.qty - a.qty), purchases: add(P, p => p.total), due: add(d.purchases, p => p.total - p.paid), owed: add(d.orders.filter(o => o.status === 'completed'), o => Math.max(0, o.total - o.paid)),
       status: d.orders.filter(o => inR(day(o.ts))).reduce((m, o) => (m[o.status] = (m[o.status] || 0) + 1, m), {}), stockValue: add(d.products, p => (d.stock[p.id]?.on || 0) * cost(p)), out: act.filter(p => avail(d, p.id) <= 0), low: act.filter(p => avail(d, p.id) > 0 && avail(d, p.id) <= p.low), idle: act.filter(p => (d.stock[p.id]?.on || 0) > 0 && !top[p.id]), noCost: act.filter(p => !cost(p)) };
   }
-  return { emirateOf, ALL, preset, fee, BLOCKS, setNow, hit, traffic, inSection, empty, run, importRows, can, FLOW, catalog, track, report, avail, price, cost, day, payState, r2, isLive };
+  return { emirateOf, ALL, preset, fee, BLOCKS, setNow, hit, traffic, inSection, empty, run, noLink, links, importRows, can, FLOW, catalog, track, report, avail, price, cost, day, payState, r2, isLive };
 })();
 if (typeof module !== 'undefined') module.exports = ED;
