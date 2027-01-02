@@ -24,7 +24,7 @@ const ED = (() => {
   // preparing and ready are kept for orders saved before the received step
   const FLOW = { new: ['confirmed', 'cancelled'], confirmed: ['received', 'cancelled'], received: ['shipped', 'cancelled'], preparing: ['shipped', 'cancelled'], ready: ['shipped', 'cancelled'], shipped: ['completed', 'returned', 'cancelled'], completed: ['cancelled'], cancelled: [], returned: [] };
 
-  const empty = () => ({ v: 1, counters: {}, settings: { name: 'Emirates Discounts', phone: '', currency: 'AED', tax: false, taxRate: 5, credit: false, lowStock: 3, storeOpen: true, live: false, delivery: 25, whatsapp: '971581404496', headline: '', headlineEn: '', payCod: true, bank: '', addr: '', trn: '', invTpl: 'label', invColor: '#2f7d12', invLogo: true, invBar: true, invNote: '', invTerms: '', domain: 'emiratesdiscounts.store', seoTitle: '', seoTitleEn: '', seoDesc: '', seoDescEn: '', keywords: '', keywordsEn: '', announce: '', announceEn: '', policy: '', policyEn: '', smartOffers: true, smartBest: true, smartNew: true, smartUnder: true, underPrice: 99, theme: 'mega', dark2: true, email: '', instagram: '', facebook: '', tiktok: '', snapchat: '', youtube: '', x: '', telegram: '', linkedin: '', pinterest: '', about: '', aboutEn: '', footNote: '', footNoteEn: '',
+  const empty = () => ({ v: 1, counters: {}, settings: { name: 'Emirates Discounts', phone: '', currency: 'AED', tax: false, taxRate: 5, credit: false, lowStock: 3, storeOpen: true, live: false, delivery: 25, whatsapp: '971581404496', headline: '', headlineEn: '', payCod: true, payCard: false, bank: '', addr: '', trn: '', invTpl: 'label', invColor: '#2f7d12', invLogo: true, invBar: true, invNote: '', invTerms: '', domain: 'emiratesdiscounts.store', seoTitle: '', seoTitleEn: '', seoDesc: '', seoDescEn: '', keywords: '', keywordsEn: '', announce: '', announceEn: '', policy: '', policyEn: '', smartOffers: true, smartBest: true, smartNew: true, smartUnder: true, underPrice: 99, theme: 'mega', dark2: true, email: '', instagram: '', facebook: '', tiktok: '', snapchat: '', youtube: '', x: '', telegram: '', linkedin: '', pinterest: '', about: '', aboutEn: '', footNote: '', footNoteEn: '',
       color: '#a8d80a', dark: '#141414', radius: 10, cols: 6, side: true, feeByEmirate: false, bot: true, botName: 'مساعد المتجر', botNameEn: 'Store assistant', botHi: '', botHiEn: '', watch: true },
     px: {}, wa: {}, tg: {}, fees: {}, users: [], pages: [], qa: [], banners: [],
     sections: [], products: [], stock: {}, moves: [], suppliers: [], customers: [], purchases: [], orders: [], payments: [], returns: [], expenses: [], audit: [], reviews: [] });
@@ -189,13 +189,14 @@ const ED = (() => {
     storeOrder(d, _u, p) {
       const s = d.settings, key = str(p.key, 60), dup = key && d.orders.find(o => o.key === key); if (dup) return { no: dup.no, total: dup.total, tok: dup.tok };
       if (!s.storeOpen) fail('CLOSED'); if (!str(p.customer) || phone(p.phone).length < 9 || !str(p.area)) fail('CUSTOMER');
-      const method = s.payCod ? 'cod' : fail('CLOSED'); p = { ...p, emirate: EMS.some(x => x[0] === p.emirate) ? p.emirate : emirateOf(p.area) }; if (!p.emirate) fail('CUSTOMER');
+      const method = p.method === 'card' && s.payCard ? 'card' : s.payCod && p.method !== 'card' ? 'cod' : fail('CLOSED'); p = { ...p, emirate: EMS.some(x => x[0] === p.emirate) ? p.emirate : emirateOf(p.area) }; if (!p.emirate) fail('CUSTOMER');
       const items = lines(d, p.items, true, false), o = Object.assign(base(p, d), totals(d, items, 0, fee(d, str(p.emirate, 40))), { channel: 'store', items, method });
       each(o, (k, q) => { if (avail(d, k) < q) fail('NO_STOCK'); }); o.customerId = customer(d, p); hist(o, null, 'new'); o.status = 'new'; invoice(d, o); d.orders.push(o); log(d, null, 'طلب من المتجر', o.no, o.total); return { no: o.no, total: o.total, tok: o.tok };
     },
     status(d, u, p) {
       need(u, 'orders'); if (p.to === 'cancelled') need(u, 'cancel'); if (p.to === 'returned') need(u, 'returns'); const o = ord(d, p.id), note = str(p.note, 200);
       if (!FLOW[o.status].includes(p.to)) fail('FLOW');
+      if (['shipped', 'completed'].includes(p.to) && o.channel === 'store' && o.method === 'card' && o.paid < o.total) fail('PAYFIRST');
       if (p.to === 'confirmed' && !o.reserved) { each(o, (k, q) => move(d, u, k, 'reserve', 0, q, o.no)); o.reserved = true; }
       if (p.to === 'completed' && !o.deducted) {
         each(o, (k, q) => move(d, u, k, 'sale', -q, o.reserved ? -q : 0, o.no)); o.reserved = false; o.deducted = true; o.done = now(); invoice(d, o);
@@ -212,6 +213,18 @@ const ED = (() => {
     },
     issue(d, u, p) { need(u, 'orders'); const o = ord(d, p.id); if (o.status === 'cancelled') fail('FLOW'); invoice(d, o); log(d, u, 'إصدار فاتورة', o.no, o.invoice.no); return o.id; },
     payOrder(d, u, p) { need(u, 'orders'); const o = ord(d, p.id), a = num(p.amount); if (['cancelled', 'returned'].includes(o.status) || !a || r2(o.paid + a) > o.total) fail('BAD_INPUT'); o.paid = r2(o.paid + a); pay(d, u, o, 'in', a, str(p.method, 20) || o.method); log(d, u, 'دفعة من عميل', o.no, a); },
+    cardOn(d, u, p) { need(u, 'settings'); d.settings.payCard = !!p.on; log(d, u, p.on ? 'تفعيل الدفع بالبطاقة' : 'إيقاف الدفع بالبطاقة', ''); },
+    toCod(d, u, p) { if (u) need(u, 'orders'); const o = ord(d, p.id); if (!d.settings.payCod && !u) fail('CLOSED'); if (!payInfo(d, o).due || o.paid) fail('FLOW'); o.method = 'cod'; log(d, u, 'تحويل إلى الدفع عند الاستلام', o.no); },
+    // the z operations are for the server only, after Ziina answered
+    zIntent(d, u, p) { if (u) fail('FORBIDDEN'); const o = ord(d, p.id); o.zi = o.zi || { ids: [], paid: [], back: [] }; if (!o.zi.ids.includes(p.zid)) o.zi.ids.push(str(p.zid, 100)); },
+    zPaid(d, u, p) {
+      if (u) fail('FORBIDDEN'); const o = ord(d, p.id), a = num(p.amount); if (!o.zi?.ids.includes(p.zid) || !a) fail('BAD_INPUT'); if (o.zi.paid.some(x => x.id === p.zid)) return false;
+      o.zi.paid.push({ id: p.zid, amount: a, ts: now() }); o.paid = r2(o.paid + a); pay(d, null, o, 'in', a, 'card', 'زينة'); if (['cancelled', 'returned'].includes(o.status)) pay(d, null, o, 'out', a, 'card', 'دُفع بعد إلغاء الطلب'); log(d, null, 'دفع بالبطاقة عبر زينة', o.no, a); return true;
+    },
+    zBack(d, u, p) {
+      if (u) fail('FORBIDDEN'); const o = ord(d, p.id), due = zDue(d, o), x = o.zi?.paid.find(x => zLeft(o, x) > 0); if (!due || !x) fail('FLOW'); const b = { rid: p.rid, zid: x.id, amount: Math.min(due, zLeft(o, x)), status: 'pending', ts: now(), by: str(p.by, 80) }; o.zi.back.push(b); log(d, null, 'رد مبلغ عبر زينة', o.no, b.amount); return { ...b, no: o.no };
+    },
+    zBackSet(d, u, p) { if (u) fail('FORBIDDEN'); const o = ord(d, p.id), b = o.zi?.back.find(x => x.rid === p.rid) || fail('NOT_FOUND'); if (b.status === 'pending' && ['completed', 'failed'].includes(p.status)) b.status = p.status; },
     giveBack(d, u, p) {
       need(u, 'returns'); const o = ord(d, p.id); if (o.status !== 'completed') fail('FLOW');
       const ratio = o.itemsTotal ? (o.itemsTotal - o.discount) / o.itemsTotal : 1, r = { id: id('r'), no: next(d, 'return', 'RET-'), ts: now(), order: o.id, orderNo: o.no, reason: str(p.reason, 200), items: [], value: 0, cost: 0 };
@@ -239,7 +252,7 @@ const ED = (() => {
       Object.assign(e, { title, amount, cat: str(p.cat, 60) || 'عام', date: /^\d{4}-\d\d-\d\d$/.test(p.date) ? p.date : day(now()), method: str(p.method, 20), payee: str(p.payee, 100) }); if (p.receipt && p.receipt.length) e.receipt = p.receipt[0]; log(d, u, 'مصروف', title, amount); return e.id;
     },
     voidExpense(d, u, p) { need(u, 'void'); const e = d.expenses.find(x => x.id === p.id) || fail('NOT_FOUND'); if (!str(p.note)) fail('REASON'); e.void = str(p.note, 200); log(d, u, 'إلغاء مصروف', e.title, e.void); },
-    settings(d, u, p) { need(u, 'settings'); for (const k of Object.keys(d.settings)) if (k in p) d.settings[k] = typeof d.settings[k] === 'boolean' ? !!p[k] : typeof d.settings[k] === 'number' ? num(p[k]) : str(p[k], 500); log(d, u, 'تعديل الإعدادات', ''); },
+    settings(d, u, p) { need(u, 'settings'); for (const k of Object.keys(d.settings)) if (k in p && k !== 'payCard') d.settings[k] = typeof d.settings[k] === 'boolean' ? !!p[k] : typeof d.settings[k] === 'number' ? num(p[k]) : str(p[k], 500); log(d, u, 'تعديل الإعدادات', ''); },
     restore(d, u, p) { if (u.role !== 'owner') fail('FORBIDDEN'); const x = p.data; if (!x || !Array.isArray(x.products) || !Array.isArray(x.orders) || !x.stock || !x.settings) fail('FILE'); const keep = d.users, e = empty(); for (const k of Object.keys(d)) delete d[k]; Object.assign(d, e, x, { users: keep, settings: { ...e.settings, ...x.settings } }); log(d, u, 'استعادة نسخة احتياطية', ''); }
   };
   const refunds = (d, o) => d.payments.filter(p => p.order === o.id && p.dir === 'out').reduce((a, p) => a + p.amount, 0);
@@ -282,12 +295,16 @@ const ED = (() => {
     r.live = Object.values(t.live || {}).filter(v => now() - v < 3e5).length; r.rate = r.visits ? Math.round(r.orders / r.visits * 1000) / 10 : 0; return r;
   }
   const found = (d, no, ph) => { const o = d.orders.find(x => x.no === String(no).trim().toUpperCase()), a = phone(ph); return o && a.length >= 9 && a.slice(-9) === o.phone.slice(-9) ? o : null; };
+  const payInfo = (d, o) => { const card = o.method === 'card' && o.channel === 'store', open = card && !['cancelled', 'returned'].includes(o.status); return { card, due: open ? Math.max(0, r2(o.total - o.paid)) : 0, paid: card && o.paid >= o.total, cod: open && !o.paid && !!d.settings.payCod }; };
+  const zLeft = (o, x) => r2(x.amount - o.zi.back.filter(b => b.zid === x.id && b.status !== 'failed').reduce((a, b) => a + b.amount, 0));
+  // money the books say went back to the customer but Ziina has not been told to return yet
+  const zDue = (d, o) => !o.zi?.paid.length ? 0 : Math.max(0, r2(Math.min(o.zi.paid.reduce((a, x) => a + x.amount, 0), refunds(d, o) + Math.max(0, o.paid - o.total)) - o.zi.back.filter(b => b.status !== 'failed').reduce((a, b) => a + b.amount, 0)));
   const rates = (d, o) => o.items.map(i => !!o.done && o.status !== 'cancelled' && !(d.reviews || []).some(r => r.order === o.id && r.pid === i.pid));
   // the shop itself is reviewed once by each customer, whatever the number of orders
   const rateShop = (d, o) => !!o.done && o.status !== 'cancelled' && !(d.reviews || []).some(r => !r.pid && d.orders.some(x => x.id === r.order && x.customerId === o.customerId));
   // what the customer may know about a return: can one be asked for, and the answer to the last request
   const back = o => ({ can: ['shipped', 'completed'].includes(o.status) && o.items.some(i => i.qty > i.ret) && !['open', 'no'].includes(o.ask?.status), ask: o.ask ? { status: o.ask.status, ts: o.ask.ts, reply: o.ask.reply } : null });
-  function track(d, no, ph) { const o = found(d, no, ph); return o ? { back: back(o), rate: rates(d, o), rateShop: rateShop(d, o), no: o.no, status: o.status, total: o.total, ts: o.ts, history: o.history.map(h => ({ to: h.to, ts: h.ts })), items: o.items.map(i => ({ name: i.name, nameEn: i.nameEn, qty: i.qty, ret: i.ret })) } : null; }
+  function track(d, no, ph) { const o = found(d, no, ph); return o ? { pay: payInfo(d, o), back: back(o), rate: rates(d, o), rateShop: rateShop(d, o), no: o.no, status: o.status, total: o.total, ts: o.ts, history: o.history.map(h => ({ to: h.to, ts: h.ts })), items: o.items.map(i => ({ name: i.name, nameEn: i.nameEn, qty: i.qty, ret: i.ret })) } : null; }
   function report(d, from, to) {
     const inR = x => x >= from && x <= to, sold = d.orders.filter(o => ['completed', 'returned'].includes(o.status) && o.done), S = sold.filter(o => inR(day(o.done))), live = new Set(sold.map(o => o.id));
     const R = d.returns.filter(r => live.has(r.order) && inR(day(r.ts))), E = d.expenses.filter(e => !e.void && inR(e.date)), add = (a, f) => r2(a.reduce((x, y) => x + f(y), 0));
@@ -301,6 +318,6 @@ const ED = (() => {
       top: Object.values(top).filter(t => t.qty > 0).sort((a, b) => b.qty - a.qty), purchases: add(P, p => p.total), due: add(d.purchases, p => p.total - p.paid), owed: add(d.orders.filter(o => o.status === 'completed'), o => Math.max(0, o.total - o.paid)),
       status: d.orders.filter(o => inR(day(o.ts))).reduce((m, o) => (m[o.status] = (m[o.status] || 0) + 1, m), {}), stockValue: add(d.products, p => (d.stock[p.id]?.on || 0) * cost(p)), out: act.filter(p => avail(d, p.id) <= 0), low: act.filter(p => avail(d, p.id) > 0 && avail(d, p.id) <= p.low), idle: act.filter(p => (d.stock[p.id]?.on || 0) > 0 && !top[p.id]), noCost: act.filter(p => !cost(p)) };
   }
-  return { emirateOf, ALL, preset, fee, BLOCKS, setNow, hit, traffic, inSection, empty, run, noLink, links, importRows, can, FLOW, catalog, track, back, rates, rateShop, report, avail, price, cost, day, payState, r2, isLive };
+  return { emirateOf, ALL, preset, fee, BLOCKS, setNow, hit, traffic, inSection, empty, run, noLink, links, importRows, can, FLOW, catalog, track, back, rates, rateShop, payInfo, zDue, found, report, avail, price, cost, day, payState, r2, isLive };
 })();
 if (typeof module !== 'undefined') module.exports = ED;

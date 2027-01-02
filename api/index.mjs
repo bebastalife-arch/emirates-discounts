@@ -9,6 +9,7 @@ import pg from 'pg';
 import { SEND, deliver, phone, feed, card } from '../server/ads.mjs';
 import * as WA from '../server/wa.mjs';
 import * as TG from '../server/tg.mjs';
+import * as ZI from '../server/ziina.mjs';
 const after = (...jobs) => waitUntil(Promise.all(jobs.map(j => Promise.resolve().then(j).catch(e => console.error('notify', e.message)))));
 const ED = createRequire(import.meta.url)('../src/engine.js');
 const kdf = promisify(pbkdf2), sha = s => createHash('sha256').update(s).digest('hex');
@@ -23,6 +24,7 @@ create table if not exists ed_rate (k text primary key, n int not null, until ti
 create table if not exists ed_backup (day text primary key, v bytea not null);
 create table if not exists ed_secrets (k text primary key, v text not null);
 create table if not exists ed_adlog (id bigserial primary key, ts timestamptz not null default now(), k text not null, ev text not null, ok boolean not null, msg text not null default '');
+create table if not exists ed_hold (k text primary key, v text not null, ts timestamptz not null default now());
 insert into ed_data values ('_rev','0'),('traffic','null') on conflict do nothing;`;
 let ready; const init = () => ready ||= pool.query('begin; select pg_advisory_xact_lock(7714); ' + SCHEMA + ' commit;').catch(e => { ready = null; throw e; });
 
@@ -100,13 +102,28 @@ function send(req, res, o, status = 200) { let b = Buffer.from(JSON.stringify(o)
 const readTraffic = async c => JSON.parse((await c.query("select v from ed_data where k='traffic'")).rows[0].v);
 const seen = new Map();
 
+const zrun = (op, p) => tx(async c => { const s = await read(c, true), r = ED.run(s.d, null, op, p); await write(c, s, r.db); return r; });
+const ZX = { pool, ED, run: zrun, tell: (d, o) => after(() => TG.tell(pool, d, o, 'pay')) };
+const mine = (d, p) => { const o = /^[0-9a-f]{32}$/.test(p.tok) ? d.orders.find(x => x.tok === p.tok) : ED.found(d, p.no, p.phone); if (!o) throw new E('NOT_FOUND'); return o; };
+const payNow = async (o, x = {}) => { const { d } = await read(pool); return { ...x, pay: ED.payInfo(d, d.orders.find(y => y.id === o.id)) }; };
+
 const PUBLIC = {
+  // the customer pays, or comes back from the payment page. What the browser says is not trusted, Ziina is asked each time
+  async 'POST pay'(req, res, ip) { const p = await body(req); await limit('pay:' + ip, 30, 900); const { d } = await read(pool), o = mine(d, p), T = await ZI.key(pool); if (!ED.payInfo(d, o).due) return send(req, res, await payNow(o)); if (!T || !d.settings.payCard) throw new E('NOPAY'); const r = await ZI.start(ZX, T, o, d); if (r.bad) throw new E('NOPAY'); send(req, res, await payNow(o, r)); },
+  async 'POST payck'(req, res, ip) { const p = await body(req); await limit('payck:' + ip, 90, 900); const { d } = await read(pool), o = mine(d, p), T = await ZI.key(pool), r = T && o.zi ? await ZI.check(ZX, T, o) : {}; send(req, res, await payNow(o, { pending: r.status === 'pending' })); },
+  async 'POST paycod'(req, res, ip) { const p = await body(req); await limit('pay:' + ip, 30, 900); const { d } = await read(pool), o = mine(d, p), T = await ZI.key(pool), r = T && o.zi ? await ZI.check(ZX, T, o) : {}; if (r.status === 'pending') throw new E('PAYWAIT'); if (r.status !== 'completed') { await zrun('toCod', { id: o.id }); const h = (await pool.query('delete from ed_hold where k=$1 returning v', [o.no])).rows[0]; if (h) after(() => deliver(pool, d.px || {}, JSON.parse(h.v))); } send(req, res, await payNow(o)); },
+  // Ziina's notice only names a payment; the amount and the state are then read from Ziina with the shop's key
+  async 'POST ziina'(req, res, ip) {
+    const p = await body(req); await limit('ziina:' + ip, 600, 600); const id = String(p?.data?.id || ''), T = await ZI.key(pool); if (id && T) { const { d } = await read(pool); let o = d.orders.find(o => o.zi?.ids.includes(id)); if (o) { if (!o.zi.paid.some(x => x.id === id)) { const r = await ZI.settle(ZX, T, o.id, id); if (!r.status) throw new E('SERVER', 503); } } else if (o = d.orders.find(o => o.zi?.back.some(b => b.rid === id))) await ZI.refundCheck(ZX, T, o); } send(req, res, {});
+  },
   async 'GET shop'(req, res) { const { d, rev } = await read(pool); if (!d.settings.live) return send(req, res, { soon: true }); res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=20, stale-while-revalidate=60'); send(req, res, { rev, db: shop(d) }); },
   async 'POST order'(req, res, ip) {
     const p = await body(req); await limit('order:' + ip, 25, 3600);
-    let ad, fresh; const out = await tx(async c => { const s = await read(c, true); if (!s.d.settings.live) throw new E('CLOSED'); if (!p.key) throw new E('BAD_INPUT'); const r = ED.run(s.d, null, 'storeOrder', { key: p.key, items: p.items, customer: p.customer, phone: p.phone, emirate: p.emirate, area: p.area }); await write(c, s, r.db); const o = r.db.orders.find(o => o.no === r.out.no); if (!s.d.orders.some(x => x.no === o.no)) fresh = [r.db, o], ad = { px: r.db.px || {}, e: event(req, p.c, { id: o.no, value: ED.r2(o.itemsTotal - o.discount), phone: phone(o.phone), items: o.items.map(i => ({ sku: i.sku, name: i.name, qty: i.qty, price: i.price })) }, r.db.settings.domain) }; return r.out; });
+    let ad, fresh; const out = await tx(async c => { const s = await read(c, true); if (!s.d.settings.live) throw new E('CLOSED'); if (!p.key) throw new E('BAD_INPUT'); const r = ED.run(s.d, null, 'storeOrder', { key: p.key, items: p.items, customer: p.customer, phone: p.phone, emirate: p.emirate, area: p.area, method: p.method }); await write(c, s, r.db); const o = r.db.orders.find(o => o.no === r.out.no); if (!s.d.orders.some(x => x.no === o.no)) fresh = [r.db, o], ad = { px: r.db.px || {}, e: event(req, p.c, { id: o.no, value: ED.r2(o.itemsTotal - o.discount), phone: phone(o.phone), items: o.items.map(i => ({ sku: i.sku, name: i.name, qty: i.qty, price: i.price })) }, r.db.settings.domain) }; return r.out; });
     if (fresh) after(() => WA.invoiceMsg(pool, ...fresh), () => TG.tell(pool, ...fresh, 'new'));
-    if (ad) waitUntil(deliver(pool, ad.px, ad.e).catch(e => console.error('ads', e.message))); send(req, res, { out });
+    if (ad && p.method === 'card') { await pool.query("insert into ed_hold (k,v) values ($1,$2) on conflict do nothing", [out.no, JSON.stringify(ad.e)]); await pool.query("delete from ed_hold where ts<now()-interval '7 days'"); }
+    else if (ad) waitUntil(deliver(pool, ad.px, ad.e).catch(e => console.error('ads', e.message)));
+    if (p.method === 'card') { const { d } = await read(pool), T = await ZI.key(pool), r = T ? await ZI.start(ZX, T, d.orders.find(o => o.no === out.no), d) : {}; out.pay = r.url || ''; } send(req, res, { out });
   },
   async 'POST track'(req, res, ip) { const p = await body(req); await limit('track:' + ip, 30, 900); const { d } = await read(pool); send(req, res, { out: ED.track(d, p.no, p.phone) }); },
   async 'POST askreturn'(req, res, ip) {
@@ -130,7 +147,7 @@ const PUBLIC = {
   async 'GET invoice'(req, res, ip) {
     await limit('inv:' + ip, 120, 600); const t = new URL(req.url, 'http://x').searchParams.get('t') || ''; if (!/^[0-9a-f]{32}$/.test(t)) throw new E('NOT_FOUND', 404);
     const { d } = await read(pool), o = d.orders.find(x => x.tok === t); if (!o) throw new E('NOT_FOUND', 404); const pick = (x, k) => Object.fromEntries(k.map(y => [y, x[y]]));
-    send(req, res, { back: ED.back(o), rate: ED.rates(d, o), rateShop: ED.rateShop(d, o), s: pick(d.settings, ['name', 'phone', 'whatsapp', 'email', 'addr', 'trn', 'tax', 'taxRate', 'invTpl', 'invColor', 'invLogo', 'invNote', 'invTerms']), o: { ...pick(o, ['no', 'ts', 'status', 'invoice', 'customer', 'phone', 'emirate', 'area', 'address', 'itemsTotal', 'discount', 'tax', 'delivery', 'total', 'paid', 'method']), items: o.items.map(i => pick(i, ['name', 'nameEn', 'variant', 'sku', 'qty', 'price', 'ret'])), history: o.history.map(x => ({ to: x.to, ts: x.ts })) } });
+    send(req, res, { pay: ED.payInfo(d, o), back: ED.back(o), rate: ED.rates(d, o), rateShop: ED.rateShop(d, o), s: pick(d.settings, ['name', 'phone', 'whatsapp', 'email', 'addr', 'trn', 'tax', 'taxRate', 'invTpl', 'invColor', 'invLogo', 'invNote', 'invTerms']), o: { ...pick(o, ['no', 'ts', 'status', 'invoice', 'customer', 'phone', 'emirate', 'area', 'address', 'itemsTotal', 'discount', 'tax', 'delivery', 'total', 'paid', 'method']), items: o.items.map(i => pick(i, ['name', 'nameEn', 'variant', 'sku', 'qty', 'price', 'ret'])), history: o.history.map(x => ({ to: x.to, ts: x.ts })) } });
   },
   async 'GET robots'(req, res) { const { d } = await read(pool); res.setHeader('Content-Type', 'text/plain'); res.end(isAdmin(host(req)) || !d.settings.live ? 'User-agent: *\nDisallow: /\n' : `User-agent: *\nAllow: /\nAllow: /api/file/\nDisallow: /api/\nDisallow: /i/\n\nSitemap: https://${d.settings.domain}/sitemap.xml\n`); },
   // region only, so the server can be placed next to the database
@@ -144,7 +161,21 @@ const waState = async d => { const T = await WA.token(pool); return { token: T ?
 const tgState = async d => { const T = await TG.secret(pool, 'tg'); return { token: T ? T.slice(-4) : '', bot: await TG.secret(pool, 'tgbot') || '', chats: d.tg?.chats || [], log: (await pool.query("select ts,ev,ok,msg from ed_adlog where k='tg' order by id desc limit 8")).rows }; };
 const put = (k, v) => pool.query('insert into ed_secrets values ($1,$2) on conflict (k) do update set v=excluded.v', [k, v]);
 const tgChat = (req, p) => tx(async c => { const s = await read(c, true), u = await who(c, req, s.d), r = ED.run(s.d, u, 'tgChat', p); await write(c, s, r.db); return r.db; });
+const ziState = async d => { const T = await ZI.key(pool), g = JSON.parse(await TG.secret(pool, 'ziinfo') || '{}'); let test = ''; if (T && g.test) { const r = await ZI.call(T, 'payment_intent/' + encodeURIComponent(g.test.id)); test = r.ok ? r.data.status : ''; } return { token: T ? T.slice(-4) : '', on: !!d.settings.payCard, hook: g.hook || '', test: g.test ? { url: g.test.url, status: test } : null, log: (await pool.query("select ts,ev,ok,msg from ed_adlog where k='ziina' order by id desc limit 8")).rows }; };
+const cardOn = (req, on) => tx(async c => { const s = await read(c, true), u = await who(c, req, s.d), r = ED.run(s.d, u, 'cardOn', { on }); await write(c, s, r.db); return r.db; });
+const staff = async (req, perm) => { const { d } = await read(pool), u = await who(pool, req, d); if (!ED.can(u, perm)) throw new E('FORBIDDEN', 403); const T = await ZI.key(pool); if (!T) throw new E('NOKEY'); return { d, u, T }; };
 const ADMIN = {
+  async 'GET zi'(req, res) { send(req, res, await ziState(await boss(req))); },
+  async 'POST zi'(req, res, ip) {
+    const p = await body(req); let d = await boss(req); await limit('zi:' + ip, 20, 600);
+    if ('on' in p) { if (p.on && !await ZI.key(pool)) throw new E('NOKEY'); return send(req, res, await ziState(await cardOn(req, !!p.on))); }
+    const t = String(p.token || '').trim(), old = await ZI.key(pool);
+    if (!t) { d = await cardOn(req, false); if (old) await ZI.call(old, 'webhook', undefined, 'DELETE'); await pool.query("delete from ed_secrets where k in ('ziina','ziinfo')"); return send(req, res, await ziState(d)); }
+    if (!/^[\x21-\x7e]{20,4000}$/.test(t)) throw new E('TOKEN'); const r = await ZI.testPay(t, d.settings.domain); if (!r.ok) { await ZI.note(pool, 'key', r); throw new E([401, 403].includes(r.status) ? 'ZKEY' : 'ZDOWN'); }
+    const w = await ZI.hook(t, d.settings.domain); await put('ziina', t); await put('ziinfo', JSON.stringify({ hook: w.ok && w.data.success !== false ? 'ok' : w.msg || w.data?.error || 'failed', test: { id: r.data.id, url: r.data.redirect_url } })); send(req, res, await ziState(d));
+  },
+  async 'POST zicheck'(req, res, ip) { const p = await body(req), { d, T } = await staff(req, 'orders'); await limit('zicheck:' + ip, 60, 600); const o = d.orders.find(x => x.id === p.id); if (!o?.zi) throw new E('NOT_FOUND'); const r = await ZI.check(ZX, T, o); await ZI.refundCheck(ZX, T, o); send(req, res, { status: r.status || '' }); },
+  async 'POST ziback'(req, res, ip) { const p = await body(req), { u, T } = await staff(req, 'returns'); await limit('ziback:' + ip, 20, 600); send(req, res, await ZI.refund(ZX, T, String(p.id), u.name)); },
   async 'GET tg'(req, res) { send(req, res, await tgState(await boss(req))); },
   async 'POST tg'(req, res, ip) {
     const p = await body(req), d = await boss(req), t = String(p.token || '').trim(); await limit('tg:' + ip, 20, 600);
