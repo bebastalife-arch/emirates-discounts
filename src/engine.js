@@ -27,7 +27,7 @@ const ED = (() => {
   const empty = () => ({ v: 1, counters: {}, settings: { name: 'Emirates Discounts', phone: '', currency: 'AED', tax: false, taxRate: 5, credit: false, lowStock: 3, storeOpen: true, live: false, delivery: 25, whatsapp: '971581404496', headline: '', headlineEn: '', payCod: true, bank: '', addr: '', trn: '', invTpl: 'label', invColor: '#2f7d12', invLogo: true, invBar: true, invNote: '', invTerms: '', domain: 'emiratesdiscounts.store', seoTitle: '', seoTitleEn: '', seoDesc: '', seoDescEn: '', keywords: '', keywordsEn: '', announce: '', announceEn: '', policy: '', policyEn: '', smartOffers: true, smartBest: true, smartNew: true, smartUnder: true, underPrice: 99, theme: 'mega', dark2: true, email: '', instagram: '', facebook: '', tiktok: '', snapchat: '', youtube: '', x: '', telegram: '', linkedin: '', pinterest: '', about: '', aboutEn: '', footNote: '', footNoteEn: '',
       color: '#a8d80a', dark: '#141414', radius: 10, cols: 6, side: true, feeByEmirate: false, bot: true, botName: 'مساعد المتجر', botNameEn: 'Store assistant', botHi: '', botHiEn: '', watch: true },
     px: {}, wa: {}, tg: {}, fees: {}, users: [], pages: [], qa: [], banners: [],
-    sections: [], products: [], stock: {}, moves: [], suppliers: [], customers: [], purchases: [], orders: [], payments: [], returns: [], expenses: [], audit: [] });
+    sections: [], products: [], stock: {}, moves: [], suppliers: [], customers: [], purchases: [], orders: [], payments: [], returns: [], expenses: [], audit: [], reviews: [] });
   const next = (d, k, pre) => pre + String(d.counters[k] = (d.counters[k] || 0) + 1).padStart(6, '0');
   const log = (d, u, act, ref, note) => d.audit.push({ ts: now(), by: u ? u.name : 'المتجر', act, ref, note });
   const prod = (d, i) => d.products.find(p => p.id === i) || fail('NOT_FOUND');
@@ -227,6 +227,12 @@ const ED = (() => {
       o.ask = { ts: now(), reason, note: str(p.note, 500), items, status: 'open', reply: '' }; log(d, u, 'طلب استرجاع من العميل', o.no, reason); return back(o);
     },
     refuseReturn(d, u, p) { need(u, 'returns'); const o = ord(d, p.id), reply = str(p.reply, 300); if (o.ask?.status !== 'open') fail('FLOW'); if (!reply) fail('REASON'); Object.assign(o.ask, { status: 'no', reply, by: u.name, end: now() }); log(d, u, 'رفض طلب استرجاع', o.no, reply); },
+    // only a buyer whose order was delivered can review, once for each product of that order
+    review(d, u, p) {
+      if (u) fail('FORBIDDEN'); const o = p.tok ? d.orders.find(x => x.tok === p.tok) : found(d, p.no, p.phone); if (!o) fail('NOT_FOUND'); const n = int(p.n), i = o.items[n], stars = int(p.stars); if (!i || stars < 1 || stars > 5) fail('BAD_INPUT'); if (!rates(d, o)[n]) fail('FLOW');
+      const w = o.customer.split(/\s+/).filter(Boolean); (d.reviews = d.reviews || []).push({ id: id('w'), ts: now(), order: o.id, orderNo: o.no, pid: i.pid, name: w[0] + (w.length > 1 ? ' ' + [...w.at(-1)][0] + '.' : ''), stars, text: str(p.text, 600), show: true, reply: '' }); log(d, null, 'تقييم منتج', o.no, stars + '/5'); return rates(d, o);
+    },
+    setReview(d, u, p) { need(u, 'store'); const r = (d.reviews || []).find(x => x.id === p.id) || fail('NOT_FOUND'); if ('show' in p) r.show = !!p.show; if ('reply' in p) r.reply = str(p.reply, 500); log(d, u, 'show' in p ? (r.show ? 'إظهار تقييم' : 'إخفاء تقييم') : 'رد على تقييم', r.orderNo); },
     saveExpense(d, u, p) {
       need(u, 'expenses'); const title = str(p.title, 150), amount = num(p.amount); if (!title || !amount) fail('BAD_INPUT');
       let e = d.expenses.find(x => x.id === p.id); if (e && e.void) fail('FLOW'); if (e) (e.edits = e.edits || []).push({ ts: now(), by: u.name, title: e.title, amount: e.amount, date: e.date }); else d.expenses.push(e = { id: id('e'), ts: now(), by: u.name });
@@ -276,9 +282,10 @@ const ED = (() => {
     r.live = Object.values(t.live || {}).filter(v => now() - v < 3e5).length; r.rate = r.visits ? Math.round(r.orders / r.visits * 1000) / 10 : 0; return r;
   }
   const found = (d, no, ph) => { const o = d.orders.find(x => x.no === String(no).trim().toUpperCase()), a = phone(ph); return o && a.length >= 9 && a.slice(-9) === o.phone.slice(-9) ? o : null; };
+  const rates = (d, o) => o.items.map(i => !!o.done && o.status !== 'cancelled' && !(d.reviews || []).some(r => r.order === o.id && r.pid === i.pid));
   // what the customer may know about a return: can one be asked for, and the answer to the last request
   const back = o => ({ can: ['shipped', 'completed'].includes(o.status) && o.items.some(i => i.qty > i.ret) && !['open', 'no'].includes(o.ask?.status), ask: o.ask ? { status: o.ask.status, ts: o.ask.ts, reply: o.ask.reply } : null });
-  function track(d, no, ph) { const o = found(d, no, ph); return o ? { back: back(o), no: o.no, status: o.status, total: o.total, ts: o.ts, history: o.history.map(h => ({ to: h.to, ts: h.ts })), items: o.items.map(i => ({ name: i.name, nameEn: i.nameEn, qty: i.qty, ret: i.ret })) } : null; }
+  function track(d, no, ph) { const o = found(d, no, ph); return o ? { back: back(o), rate: rates(d, o), no: o.no, status: o.status, total: o.total, ts: o.ts, history: o.history.map(h => ({ to: h.to, ts: h.ts })), items: o.items.map(i => ({ name: i.name, nameEn: i.nameEn, qty: i.qty, ret: i.ret })) } : null; }
   function report(d, from, to) {
     const inR = x => x >= from && x <= to, sold = d.orders.filter(o => ['completed', 'returned'].includes(o.status) && o.done), S = sold.filter(o => inR(day(o.done))), live = new Set(sold.map(o => o.id));
     const R = d.returns.filter(r => live.has(r.order) && inR(day(r.ts))), E = d.expenses.filter(e => !e.void && inR(e.date)), add = (a, f) => r2(a.reduce((x, y) => x + f(y), 0));
@@ -292,6 +299,6 @@ const ED = (() => {
       top: Object.values(top).filter(t => t.qty > 0).sort((a, b) => b.qty - a.qty), purchases: add(P, p => p.total), due: add(d.purchases, p => p.total - p.paid), owed: add(d.orders.filter(o => o.status === 'completed'), o => Math.max(0, o.total - o.paid)),
       status: d.orders.filter(o => inR(day(o.ts))).reduce((m, o) => (m[o.status] = (m[o.status] || 0) + 1, m), {}), stockValue: add(d.products, p => (d.stock[p.id]?.on || 0) * cost(p)), out: act.filter(p => avail(d, p.id) <= 0), low: act.filter(p => avail(d, p.id) > 0 && avail(d, p.id) <= p.low), idle: act.filter(p => (d.stock[p.id]?.on || 0) > 0 && !top[p.id]), noCost: act.filter(p => !cost(p)) };
   }
-  return { emirateOf, ALL, preset, fee, BLOCKS, setNow, hit, traffic, inSection, empty, run, noLink, links, importRows, can, FLOW, catalog, track, back, report, avail, price, cost, day, payState, r2, isLive };
+  return { emirateOf, ALL, preset, fee, BLOCKS, setNow, hit, traffic, inSection, empty, run, noLink, links, importRows, can, FLOW, catalog, track, back, rates, report, avail, price, cost, day, payState, r2, isLive };
 })();
 if (typeof module !== 'undefined') module.exports = ED;
